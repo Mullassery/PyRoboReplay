@@ -58,6 +58,7 @@ from .asl import (
 )
 from .mcap_export import McapUnavailable, export_mcap
 from .rerun_export import RerunUnavailable, export_mission
+from .ecosystem import EcosystemInputError, EcosystemSession, load_ecosystem_session
 
 try:
     from importlib.metadata import PackageNotFoundError
@@ -77,6 +78,8 @@ __all__ = [
     "ASLRollout",
     "Action",
     "AlpamayoInputError",
+    "EcosystemInputError",
+    "EcosystemSession",
     "AlpamayoRecord",
     "AlpamayoTrajectory",
     "Event",

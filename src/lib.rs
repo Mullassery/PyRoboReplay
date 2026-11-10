@@ -829,6 +829,33 @@ fn run_cli(args: Vec<String>) -> PyResult<i32> {
     }
 }
 
+/// Build a `Mission` (MissionRecord) from ecosystem roboreco-v1 events.
+///
+/// `events_json` is a JSON array of externally-tagged `MissionEvent`
+/// variants (`{"RobotPose": {...}}`, etc.), produced by the Python
+/// `pyroboreplay.ecosystem` module when reading roboreco-v1 MCAPs
+/// (ECOSYSTEM Phase 4, Task 4.4). Events are sorted by timestamp before
+/// the record is built, mirroring `Mission.from_ros_bag`'s guarantee.
+#[pyfunction(name = "mission_from_ecosystem")]
+fn mission_from_ecosystem_py(name: &str, events_json: &str) -> PyResult<Mission> {
+    let events: Vec<MissionEvent> = serde_json::from_str(events_json).map_err(|e| {
+        PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            "invalid ecosystem events JSON: {e}"
+        ))
+    })?;
+    let mut record = MissionRecord::new(name);
+    record.events = events;
+    record.sort_by_timestamp();
+
+    let mut timeline = Timeline::new();
+    timeline.add_mission(record.clone());
+
+    Ok(Mission {
+        inner: record,
+        timeline,
+    })
+}
+
 /// Build a Phase 14 navigation session from recorded on-disk sources.
 #[pyfunction(name = "build_navigation_session")]
 #[pyo3(signature = (bag_path, logs_path=None, log_type="syslog", nav2_export=None))]
@@ -926,6 +953,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fuse_rgb_thermal, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_nav2_diagnostics, m)?)?;
     m.add_function(wrap_pyfunction!(build_navigation_session_py, m)?)?;
+    m.add_function(wrap_pyfunction!(mission_from_ecosystem_py, m)?)?;
     m.add_function(wrap_pyfunction!(run_op, m)?)?;
     m.add_function(wrap_pyfunction!(ops_py, m)?)?;
 
