@@ -241,6 +241,40 @@ the size-delimited framing with the standard library only. The adapter preserves
 session metadata, version IDs, actor tracks, and ego ground truth. It does not
 vendor AlpaSim, require a GPU, or infer safety outcomes from actor poses alone.
 
+## Ecosystem recordings (roboreco-v1) + gap comparison
+
+ECOSYSTEM Phase 4 support: ingest MCAPs written by `pyrobosimulator`'s
+recorder (channels `/roboreco/session`, `/roboreco/world/state`,
+`/roboreco/gt/*`, `/roboreco/sensors/*`, `/events`) into a real
+`Mission`, with the scenario manifest hash recorded:
+
+```python
+from pyroboreplay import EcosystemSession
+
+session = EcosystemSession.from_mcap("mission.mcap")
+session.provenance["scenario_id"], session.manifest_hash
+session.mission_start_s, session.mission_end_s      # mission bounds
+session.gt_tracks["unit01"]                          # ground-truth tracks
+session.xml_events                                   # xml events
+mission = session.mission()                          # pyroboreplay Mission
+```
+
+Compare a sim recording against a recorded mission bag (minADE via the
+Alpamayo trajectory path, timeline coverage, event alignment, and the
+ground-truth channel vs imported detector output through the
+`analyze_detection_gaps` forensics contract):
+
+```python
+from pyroboreplay.gap_compare import compare_sim_recorded
+
+diff = compare_sim_recorded("sim.mcap", "recorded.mcap", detections=[...])
+diff["timeline_coverage"]["coverage_ratio"], diff["pose_diff"]["min_ade"]
+```
+
+ROS 2 bag import derives `robot_id` from the topic namespace prefix
+(`/robot2/scan` -> `robot2`; headerless topics keep `robot_1`) and prefers
+non-zero `std_msgs/Header.stamp` over the rosbag storage timestamp.
+
 ## Usage
 
 ```bash
