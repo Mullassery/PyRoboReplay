@@ -8,6 +8,38 @@ use std::path::Path;
 
 pub struct Ros2Adapter;
 
+/// Documented fallback robot id: topics with no namespace prefix
+/// (`/scan`, `pose`) cannot carry an implicit robot name, so events keep
+/// the original constant (Task 4.6).
+pub const DEFAULT_ROBOT_ID: &str = "robot_1";
+
+/// Derive the robot id from the topic namespace prefix (Task 4.6):
+/// `/robot2/scan` -> "robot2". A leading `/` introduces the namespace, so
+/// topics whose first path segment is the subject itself (`/scan`,
+/// `pose`) fall back to `DEFAULT_ROBOT_ID`.
+pub fn derive_robot_id(topic_name: &str) -> String {
+    let name = topic_name.strip_prefix('/').unwrap_or(topic_name);
+    match name.split_once('/') {
+        Some((namespace, _sub)) if !namespace.is_empty() => namespace.to_string(),
+        _ => DEFAULT_ROBOT_ID.to_string(),
+    }
+}
+
+/// Header-stamp honoring (Task 4.6): use `std_msgs/Header.stamp` when the
+/// message carries a non-zero one; zero/uninitialized stamps (and topics
+/// whose payload has no header at all) fall back to the rosbag timestamp.
+pub fn header_stamp_or_bag(
+    header: Option<(i32, u32)>,
+    bag_timestamp: DateTime<Utc>,
+) -> DateTime<Utc> {
+    match header {
+        Some((sec, nsec)) if sec > 0 => {
+            DateTime::<Utc>::from_timestamp(sec as i64, nsec as u32).unwrap_or(bag_timestamp)
+        }
+        _ => bag_timestamp,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct RosTopic {
     id: i64,
@@ -157,12 +189,14 @@ impl Ros2Adapter {
     /// intensities;}`.
     fn parse_lidar_message(
         &self,
-        _topic: &RosTopic,
+        topic: &RosTopic,
         msg: &RosMessage,
         timestamp: DateTime<Utc>,
     ) -> AnyResult<MissionEvent> {
         let mut r = CdrReader::new(&msg.data)?;
-        let (_stamp, frame_id) = r.read_header()?;
+        let (hdr, frame_id) = r.read_header()?;
+        let robot_topic_name = topic.name.clone();
+        let timestamp = header_stamp_or_bag(Some(hdr), timestamp);
         let angle_min = r.read_f32()?;
         let angle_max = r.read_f32()?;
         let angle_increment = r.read_f32()?;
@@ -174,7 +208,7 @@ impl Ros2Adapter {
         let intensities = r.read_f32_seq()?;
 
         Ok(MissionEvent::LidarScan {
-            robot_id: "robot_1".to_string(),
+            robot_id: derive_robot_id(&robot_topic_name),
             timestamp,
             data: LidarData {
                 ranges,
@@ -198,12 +232,14 @@ impl Ros2Adapter {
     /// is_bigendian; uint32 step; uint8[] data;}`.
     fn parse_camera_message(
         &self,
-        _topic: &RosTopic,
+        topic: &RosTopic,
         msg: &RosMessage,
         timestamp: DateTime<Utc>,
     ) -> AnyResult<MissionEvent> {
         let mut r = CdrReader::new(&msg.data)?;
-        let (_stamp, frame_id) = r.read_header()?;
+        let (hdr, frame_id) = r.read_header()?;
+        let robot_topic_name = topic.name.clone();
+        let timestamp = header_stamp_or_bag(Some(hdr), timestamp);
         let height = r.read_u32()?;
         let width = r.read_u32()?;
         let encoding = r.read_string()?;
@@ -212,7 +248,7 @@ impl Ros2Adapter {
         let image_data = r.read_u8_seq()?;
 
         Ok(MissionEvent::CameraFrame {
-            robot_id: "robot_1".to_string(),
+            robot_id: derive_robot_id(&robot_topic_name),
             timestamp,
             data: CameraFrame {
                 sensor_id: "camera_1".to_string(),
@@ -233,12 +269,14 @@ impl Ros2Adapter {
     /// linear_acceleration_covariance;}`.
     fn parse_imu_message(
         &self,
-        _topic: &RosTopic,
+        topic: &RosTopic,
         msg: &RosMessage,
         timestamp: DateTime<Utc>,
     ) -> AnyResult<MissionEvent> {
         let mut r = CdrReader::new(&msg.data)?;
-        let (_stamp, frame_id) = r.read_header()?;
+        let (hdr, frame_id) = r.read_header()?;
+        let robot_topic_name = topic.name.clone();
+        let timestamp = header_stamp_or_bag(Some(hdr), timestamp);
         let orientation = r.read_quaternion()?;
         let _orientation_covariance = r.read_f64_array::<9>()?;
         let angular_velocity = r.read_vec3()?;
@@ -247,7 +285,7 @@ impl Ros2Adapter {
         let _linear_acceleration_covariance = r.read_f64_array::<9>()?;
 
         Ok(MissionEvent::IMUData {
-            robot_id: "robot_1".to_string(),
+            robot_id: derive_robot_id(&robot_topic_name),
             timestamp,
             data: IMUData {
                 frame_id,
@@ -266,12 +304,14 @@ impl Ros2Adapter {
     /// Quaternion orientation;}`.
     fn parse_odometry_message(
         &self,
-        _topic: &RosTopic,
+        topic: &RosTopic,
         msg: &RosMessage,
         timestamp: DateTime<Utc>,
     ) -> AnyResult<MissionEvent> {
         let mut r = CdrReader::new(&msg.data)?;
-        let (_stamp, frame_id) = r.read_header()?;
+        let (hdr, frame_id) = r.read_header()?;
+        let robot_topic_name = topic.name.clone();
+        let timestamp = header_stamp_or_bag(Some(hdr), timestamp);
         let child_frame_id = r.read_string()?;
 
         let position = r.read_vec3()?;
@@ -283,7 +323,7 @@ impl Ros2Adapter {
         let _twist_covariance = r.read_f64_array::<36>()?;
 
         Ok(MissionEvent::OdometryUpdate {
-            robot_id: "robot_1".to_string(),
+            robot_id: derive_robot_id(&robot_topic_name),
             timestamp,
             data: Odometry {
                 frame_id,
@@ -311,12 +351,14 @@ impl Ros2Adapter {
     /// `0.95` -- higher real positional uncertainty means lower confidence.
     fn parse_pose_message(
         &self,
-        _topic: &RosTopic,
+        topic: &RosTopic,
         msg: &RosMessage,
         timestamp: DateTime<Utc>,
     ) -> AnyResult<MissionEvent> {
         let mut r = CdrReader::new(&msg.data)?;
-        let (_stamp, _frame_id) = r.read_header()?;
+        let (hdr, _frame_id) = r.read_header()?;
+        let robot_topic_name = topic.name.clone();
+        let timestamp = header_stamp_or_bag(Some(hdr), timestamp);
         let position = r.read_vec3()?;
         let orientation = r.read_quaternion()?;
         let covariance = r.read_f64_array::<36>()?;
@@ -325,7 +367,7 @@ impl Ros2Adapter {
         let confidence = (1.0 / (1.0 + position_variance_trace)).clamp(0.0, 1.0) as f32;
 
         Ok(MissionEvent::RobotPose {
-            robot_id: "robot_1".to_string(),
+            robot_id: derive_robot_id(&robot_topic_name),
             timestamp,
             pose: Pose {
                 x: position[0],
