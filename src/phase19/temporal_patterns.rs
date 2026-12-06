@@ -123,8 +123,7 @@ impl TemporalPatternMiner {
             let mut window_events = Vec::new();
             let mut end_time = start_time;
 
-            for j in i..self.time_series.len() {
-                let (event_time, event) = &self.time_series[j];
+            for (event_time, event) in self.time_series.iter().skip(i) {
                 if event_time - start_time <= window_duration {
                     window_events.push(event.clone());
                     end_time = *event_time;

@@ -1,4 +1,5 @@
 #[path = "../tests/support/mod.rs"]
+#[allow(dead_code)]
 mod support;
 
 fn main() -> anyhow::Result<()> {
