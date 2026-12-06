@@ -3577,7 +3577,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "sha2 0.10.9",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
  "tracing",
