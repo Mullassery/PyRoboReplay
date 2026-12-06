@@ -236,25 +236,32 @@ impl StorageBackend for SqliteBackend {
             .as_ref()
             .ok_or_else(|| StorageError::ConnectionFailed("Database not connected".to_string()))?;
 
-        let total_missions: u64 = conn
-            .query_row("SELECT COUNT(*) FROM missions", [], |row| row.get(0))
-            .map_err(|e| Self::map_rusqlite_err(e, "Failed to count missions"))?;
+        let total_missions: u64 =
+            conn.query_row("SELECT COUNT(*) FROM missions", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|e| Self::map_rusqlite_err(e, "Failed to count missions"))? as u64;
 
-        let total_events: u64 = conn
-            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
-            .map_err(|e| Self::map_rusqlite_err(e, "Failed to count events"))?;
+        let total_events: u64 =
+            conn.query_row("SELECT COUNT(*) FROM events", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|e| Self::map_rusqlite_err(e, "Failed to count events"))? as u64;
 
-        let total_reports: u64 = conn
-            .query_row("SELECT COUNT(*) FROM reports", [], |row| row.get(0))
-            .map_err(|e| Self::map_rusqlite_err(e, "Failed to count reports"))?;
+        let total_reports: u64 =
+            conn.query_row("SELECT COUNT(*) FROM reports", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|e| Self::map_rusqlite_err(e, "Failed to count reports"))? as u64;
 
         let storage_size_bytes = conn
             .query_row(
                 "SELECT COALESCE(page_count * page_size, 0) FROM pragma_page_count(), pragma_page_size()",
                 [],
-                |row| row.get::<_, u64>(0),
+                |row| row.get::<_, i64>(0),
             )
-            .ok();
+            .ok()
+            .map(|bytes| bytes as u64);
 
         Ok(StorageStats {
             total_missions,
