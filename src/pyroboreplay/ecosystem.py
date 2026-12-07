@@ -48,6 +48,9 @@ class EcosystemSession:
     xml_events: List[Dict[str, Any]]
     gt_tracks: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     cameras: List[str] = field(default_factory=list)
+    # ns since epoch at sim_time_s = 0 (session ``clock`` block); 0 for
+    # recordings that predate it, which keeps their 1970-anchored timeline
+    epoch_anchor_ns: int = 0
 
     # ------------------------------------------------------------------
     # construction
@@ -67,8 +70,8 @@ class EcosystemSession:
         Events: ``RobotPose`` per primary-robot worldstate frame,
         ``MissionLifecycle`` start/end bookends, and
         ``CommunicationEvent`` for every xml event. Timestamps map
-        sim-time onto a UTC timeline (``fromtimestamp``), the same
-        epoch anchor simulators use.
+        sim-time onto UTC through the recording's clock anchor
+        (``epoch_anchor_ns + sim_time_s``), i.e. the MCAP log-time clock.
         """
         from pyroboreplay._core import mission_from_ecosystem
 
@@ -81,7 +84,7 @@ class EcosystemSession:
             block = self._block_for(frame, primary)
             if block is None:
                 continue
-            ts = _iso(t)
+            ts = self._utc(t)
             pose = (block.get("pose") or {}).get("position") or [0.0, 0.0, 0.0]
             quat = (block.get("pose") or {}).get("quaternion_xyzw") or [0.0, 0.0, 0.0, 1.0]
             events.append(
@@ -106,7 +109,7 @@ class EcosystemSession:
             events.append(
                 {
                     "MissionLifecycle": {
-                        "timestamp": _iso(self.mission_start_s),
+                        "timestamp": self._utc(self.mission_start_s),
                         "event_type": "start",
                         "mission_id": str(scenario),
                     }
@@ -115,7 +118,7 @@ class EcosystemSession:
             events.append(
                 {
                     "MissionLifecycle": {
-                        "timestamp": _iso(self.mission_end_s),
+                        "timestamp": self._utc(self.mission_end_s),
                         "event_type": "end",
                         "mission_id": str(scenario),
                     }
@@ -125,7 +128,7 @@ class EcosystemSession:
             events.append(
                 {
                     "CommunicationEvent": {
-                        "timestamp": _iso(float(ev.get("sim_time_s", 0.0))),
+                        "timestamp": self._utc(float(ev.get("sim_time_s", 0.0))),
                         "from": str(ev.get("robot_id") or primary or "simulator"),
                         "to": "fleet",
                         "event_type": str(ev.get("event_type") or "event"),
@@ -135,8 +138,20 @@ class EcosystemSession:
             )
         return mission_from_ecosystem(name, json.dumps(events))
 
+    def _utc(self, sim_time_s: float) -> str:
+        return _iso(self.epoch_anchor_ns / 1e9 + sim_time_s)
+
     def primary_robot(self) -> Optional[str]:
-        """First robot-type entity name known to the recorder (gt channel)."""
+        """First ``entity_type == "robot"`` entity in the world state.
+
+        Falls back to the first ground-truth channel only for recordings
+        whose world-state blocks carry no names. Channel write order is not
+        meaningful (an obstacle's GT may be written first).
+        """
+        for frame in self.world_state_frames:
+            for block in frame.get("entities", []):
+                if block.get("entity_type") == "robot" and block.get("name"):
+                    return str(block["name"])
         return self.gt_robot
 
     def entity_names(self) -> List[str]:
@@ -157,6 +172,7 @@ class EcosystemSession:
             "xml_events": len(self.xml_events),
             "entity_names": self.entity_names(),
             "cameras": self.cameras,
+            "epoch_anchor_ns": self.epoch_anchor_ns,
         }
         Path(out_path).write_text(json.dumps(manifest, indent=2, sort_keys=True))
 
@@ -171,6 +187,7 @@ class EcosystemSession:
         for block in frame.get("entities", []):
             if robot_name and block.get("name") == robot_name:
                 return block
+        for block in frame.get("entities", []):
             if block.get("entity_type") == "robot":
                 return block
         return None
@@ -200,6 +217,7 @@ def _parse(path: str) -> EcosystemSession:
     xml_events: List[Dict[str, Any]] = []
     gt_tracks: Dict[str, Dict[float, Dict[str, Any]]] = {}
     gt_robot: Optional[str] = None
+    epoch_anchor_ns = 0
     cameras: List[str] = []
     sensor_cameras: List[str] = []
 
@@ -219,6 +237,8 @@ def _parse(path: str) -> EcosystemSession:
 
             if topic == "/roboreco/session":
                 provenance = env.get("provenance") or {}
+                clock = env.get("clock") or {}
+                epoch_anchor_ns = int(clock.get("epoch_anchor_ns") or 0)
             elif topic == "/roboreco/world/state":
                 frame = {"sim_time_s": float(env.get("sim_time_s", 0.0))}
                 frame.update(env.get("data") or {})
@@ -232,7 +252,9 @@ def _parse(path: str) -> EcosystemSession:
             elif topic == "/events":
                 xml_events.append(env)
             elif topic.startswith("/roboreco/sensors/"):
-                sensor_cameras.append(topic[len("/roboreco/sensors/") :])
+                cam = topic[len("/roboreco/sensors/") :]
+                if cam not in sensor_cameras:
+                    sensor_cameras.append(cam)
 
     if not worldstates:
         raise EcosystemInputError(f"no roboreco worldstate frames in {path}")
@@ -242,10 +264,7 @@ def _parse(path: str) -> EcosystemSession:
         name: [data[t] for t in sorted(data)] for name, data in gt_tracks.items()
     }
     # GT rows must align with worldstate steps; a gt row is recorded per step.
-    manifest = provenance.get("manifest") or provenance.get("sim_config") or provenance
-    manifest_hash = hashlib.sha256(
-        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    manifest_hash = _manifest_hash(provenance)
 
     return EcosystemSession(
         path=path,
@@ -258,7 +277,25 @@ def _parse(path: str) -> EcosystemSession:
         gt_tracks=tracks,
         cameras=sensor_cameras,
         gt_robot=gt_robot,
+        epoch_anchor_ns=epoch_anchor_ns,
     )
+
+
+def _manifest_hash(provenance: Dict[str, Any]) -> str:
+    """Scenario manifest hash, identical to the producer's when it has one.
+
+    pyrobosimulator stamps its canonical manifest hash into
+    ``sim_config.profile_sha256`` (provenance-v1); reuse it verbatim so a
+    replay, its LeRobot dataset and its eval report all share one key.
+    Recordings without it fall back to hashing the embedded manifest.
+    """
+    sim_config = provenance.get("sim_config") or {}
+    if isinstance(sim_config, dict) and sim_config.get("profile_sha256"):
+        return str(sim_config["profile_sha256"])
+    manifest = provenance.get("manifest") or sim_config or provenance
+    return hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def _is_roboreco_v1(topic: str, env: Dict[str, Any]) -> bool:

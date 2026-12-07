@@ -82,7 +82,7 @@ def compare_sim_recorded(
         timeline_coverage=_timeline_coverage(sim_session, rec_session),
         pose_diff=_pose_diff(sim_session, rec_session, entity),
         event_alignment=_event_alignment(sim_session, rec_session, event_tolerance_s),
-        gt_vs_perception=_gt_vs_perception(rec_session, detections),
+        gt_vs_perception=_gt_vs_perception(rec_session, detections, entity),
     ).to_dict()
 
 
@@ -251,19 +251,63 @@ def _event_alignment(sim_session, rec_session, tolerance_s: float) -> Dict[str, 
 # ---------------------------------------------------------------------------
 
 
+# forensics::analyze_detection_gaps accepts a fixed object-class enum
+_CONTRACT_CLASSES = {
+    "Person", "Vehicle", "Bicycle", "Animal", "TrafficCone", "Pallet", "Forklift",
+    "Machinery", "Tool", "StaticObstacle", "DynamicObstacle", "Unknown",
+}
+# worldstate-v1 entity_type -> contract class
+_ENTITY_TYPE_CLASS = {
+    "human": "Person",
+    "vehicle": "Vehicle",
+    "robot": "DynamicObstacle",
+    "obstacle": "StaticObstacle",
+    "static": "StaticObstacle",
+}
+
+
+def _contract_class(name: Optional[str], entity_type: Optional[str] = None) -> str:
+    """Map a free-form class / entity name onto the forensics class enum."""
+    if name in _CONTRACT_CLASSES:
+        return str(name)
+    if entity_type and entity_type.lower() in _ENTITY_TYPE_CLASS:
+        return _ENTITY_TYPE_CLASS[entity_type.lower()]
+    lowered = (name or "").lower()
+    for cls in _CONTRACT_CLASSES:
+        if cls.lower() == lowered:
+            return cls
+    return _ENTITY_TYPE_CLASS.get(lowered, "Unknown")
+
+
+def _entity_types(session) -> Dict[str, str]:
+    types: Dict[str, str] = {}
+    for frame in getattr(session, "world_state_frames", []) or []:
+        for block in frame.get("entities", []):
+            if block.get("name") and block.get("entity_type"):
+                types.setdefault(block["name"], block["entity_type"])
+    return types
+
+
 def _boxes_from_gt(session, entity: Optional[str]) -> List[Dict[str, Any]]:
-    """GT-channel bbox2d frames in DINO-contract form (class_name/bbox)."""
-    names = list(getattr(session, "gt_tracks", {}) or {})
-    target = entity or (names[0] if names else None)
+    """GT-channel bbox2d frames in DINO-contract form (class_name/bbox).
+
+    ``entity`` selects one ground-truth entity; by default every entity that
+    is visible in some camera contributes (a robot is normally never visible
+    in its own camera, so "first GT channel" would compare against nothing).
+    """
+    tracks = getattr(session, "gt_tracks", {}) or {}
+    types = _entity_types(session)
+    targets = [entity] if entity else sorted(tracks)
     out: List[Dict[str, Any]] = []
-    for idx, block in enumerate(getattr(session, "gt_tracks", {}).get(target, [])
-                                if target else []):
-        bbox2d = block.get("bbox2d") if isinstance(block, dict) else None
-        if isinstance(bbox2d, dict):
-            for _cam, box in bbox2d.items():
-                if isinstance(box, (list, tuple)) and len(box) == 4:
-                    out.append({"class_name": str(target), "bbox": _xyxy_to_xywh(box), "confidence": 1.0,
-                                "distance_m": None})
+    for target in targets:
+        for block in tracks.get(target, []):
+            bbox2d = block.get("bbox2d") if isinstance(block, dict) else None
+            if isinstance(bbox2d, dict):
+                for _cam, box in bbox2d.items():
+                    if isinstance(box, (list, tuple)) and len(box) == 4:
+                        out.append({"class_name": _contract_class(target, types.get(target)),
+                                    "entity": str(target), "bbox": _xyxy_to_xywh(box),
+                                    "confidence": 1.0, "distance_m": None})
     return out
 
 
@@ -272,7 +316,13 @@ def _xyxy_to_xywh(box) -> Dict[str, float]:
     return {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}
 
 
-def _detector_to_contract(detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _detector_to_contract(
+    detections: List[Dict[str, Any]], entity_types: Optional[Dict[str, str]] = None
+) -> List[Dict[str, Any]]:
+    """Detector rows -> forensics YOLO side. A ``class_name`` that names a
+    recorded entity takes that entity's type (so ``target_box`` and its GT
+    both become ``StaticObstacle``)."""
+    entity_types = entity_types or {}
     out: List[Dict[str, Any]] = []
     for i, det in enumerate(detections):
         box = det.get("bbox2d")
@@ -281,7 +331,11 @@ def _detector_to_contract(detections: List[Dict[str, Any]]) -> List[Dict[str, An
         out.append(
             {
                 "id": int(det.get("id", i)),
-                "class": str(det.get("class_name") or det.get("class") or "StaticObstacle"),
+                "class": _contract_class(
+                    det.get("class_name") or det.get("class") or "StaticObstacle",
+                    det.get("entity_type")
+                    or entity_types.get(str(det.get("class_name") or det.get("class"))),
+                ),
                 "confidence": float(det.get("confidence", 1.0)),
                 "bbox": _xyxy_to_xywh(box),
                 "attributes": {},
@@ -290,7 +344,9 @@ def _detector_to_contract(detections: List[Dict[str, Any]]) -> List[Dict[str, An
     return out
 
 
-def _gt_vs_perception(rec_session, detections: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+def _gt_vs_perception(
+    rec_session, detections: Optional[List[Dict[str, Any]]], entity: Optional[str] = None
+) -> Dict[str, Any]:
     """Ground-truth boxes vs detector output through the forensics contract.
 
     Detector rows map onto the YOLO (perception) side and GT-channel bboxes
@@ -300,8 +356,8 @@ def _gt_vs_perception(rec_session, detections: Optional[List[Dict[str, Any]]]) -
     """
     from pyroboreplay._core import analyze_detection_gaps as _rust_gaps
 
-    gt_boxes = _boxes_from_gt(rec_session, None)
-    detector_boxes = _detector_to_contract(detections or [])
+    gt_boxes = _boxes_from_gt(rec_session, entity)
+    detector_boxes = _detector_to_contract(detections or [], _entity_types(rec_session))
     analysis = None
     if detector_boxes and gt_boxes:
         analysis = json.loads(_rust_gaps(json.dumps(detector_boxes), json.dumps(gt_boxes)))
