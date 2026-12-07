@@ -14,6 +14,17 @@ dated section when released.
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-07
+
+### Added (robotics ecosystem)
+- `pyroboreplay.ecosystem`: ingest pyrobosimulator `roboreco-v1` recordings (provenance, manifest hash, world state, ground-truth tracks, events) as a `Mission`.
+- `pyroboreplay.gap_compare.compare_sim_recorded()`: sim-vs-recorded timeline coverage, pose error (minADE), event alignment and ground-truth-vs-detector gaps.
+- ROS 2 ingest derives `robot_id` from the topic namespace and honours `Header.stamp`.
+
+### Fixed (robotics ecosystem)
+- Ground-truth-vs-perception compares every visible entity (or the requested one) and maps entity types to the forensics class set.
+- Primary robot comes from the world state; `manifest_hash` equals the simulator's; mission timestamps use the recording clock.
+
 ### Added
 - Multi-frame ASL inspection test covering 5,000 framed entries.
 
