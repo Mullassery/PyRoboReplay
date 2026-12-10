@@ -281,7 +281,7 @@ done
 
 ### Step 1: Build
 ```bash
-cd /Users/georgimullassery/pyroboreplay
+cd PyRoboReplay
 cargo build --release
 ```
 

@@ -1,6 +1,6 @@
 # Production Readiness Assessment: pyroboreplay
 
-**Repository:** /Users/georgimullassery/Desktop/Projects/pyroboreplay
+**Repository:** https://github.com/Mullassery/PyRoboReplay
 **Assessment Date:** 2026-10-27T06:21:17Z
 **Assessment Type:** Read-only audit (no source code modifications)
 

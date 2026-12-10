@@ -11,7 +11,7 @@
 
 ## Build Artifacts
 
-**Location**: `/Users/georgimullassery/pyroboreplay/target/wheels/`
+**Location**: `https://github.com/Mullassery/PyRoboReplay/blob/main/target/wheels/`
 
 **Available Wheel**:
 - `pyroboreplay-0.9.0-cp313-cp313-macosx_11_0_arm64.whl` (1.6 MB)
