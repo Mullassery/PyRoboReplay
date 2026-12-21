@@ -2,12 +2,21 @@
 
 **Ask a recorded robot mission why it failed.** Replay ROS 2 missions, run causal / root-cause analysis, quantify the reality gap, and fuse RGB + thermal evidence. Rust core, Python bindings, CLI-first forensics.
 
-[![CI](../PyRoboReplay/actions/workflows/ci.yml/badge.svg)](../PyRoboReplay/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pyroboreplay)](https://pypi.org/project/pyroboreplay/)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/pyroboreplay?logo=pypi&logoColor=white)](https://pypi.org/project/pyroboreplay/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/pyroboreplay?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/pyroboreplay)
+[![Python Versions](https://img.shields.io/pypi/pyversions/pyroboreplay?logo=python&logoColor=white)](https://pypi.org/project/pyroboreplay/)
+[![License](https://img.shields.io/github/license/Mullassery/PyRoboReplay)](https://github.com/Mullassery/PyRoboReplay/blob/master/LICENSE)
+
+[![CI](https://github.com/Mullassery/PyRoboReplay/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Mullassery/PyRoboReplay/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![NVIDIA](https://img.shields.io/badge/NVIDIA-Alpamayo%20%2B%20AlpaSim%20adapters-76B900?logo=nvidia&logoColor=white)](#nvidia-ecosystem)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/PyRoboReplay?style=social)](https://github.com/Mullassery/PyRoboReplay/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/PyRoboReplay?style=social)](https://github.com/Mullassery/PyRoboReplay/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/PyRoboReplay)](https://github.com/Mullassery/PyRoboReplay/commits/master)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/PyRoboReplay)](https://github.com/Mullassery/PyRoboReplay/issues)
+<!-- badges:end -->
 
 > **Why it exists:** robot logs tell you *what* happened. Incident reviews need *why* — which event preceded the failure, what perception missed, and what the robot should have detected. PyRoboReplay turns recorded missions into causal evidence you can diff, export, and defend.
 
