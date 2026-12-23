@@ -51,9 +51,12 @@ except ImportError:
                 self._ready = False
 
         def _generate_dab_config(self, tools: Dict[str, Any]) -> Dict:
+            # Same defaults as statguardian's BaseMCPConnector: loopback only,
+            # no cross-origin access and read-only permissions, so a replay
+            # connector is not reachable or writable from the network.
             return {
-                "runtime": {"host": "0.0.0.0", "port": self.port, "cors": {"origins": ["*"]}},
-                "entities": {k: {"source": k, "permissions": [{"actions": ["*"], "roles": ["*"]}]} for k in tools.keys()},
+                "runtime": {"host": "127.0.0.1", "port": self.port, "cors": {"origins": []}},
+                "entities": {k: {"source": k, "permissions": [{"actions": ["read"], "roles": ["local"]}]} for k in tools.keys()},
                 "rest": {"enabled": True, "path": "/api"},
                 "graphql": {"enabled": True, "path": "/graphql"},
                 "mcp": {"enabled": True, "path": "/mcp"},
