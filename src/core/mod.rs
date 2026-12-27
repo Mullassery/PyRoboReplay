@@ -42,8 +42,7 @@ pub use correlation::{
     AnomalyPattern, CorrelationAnalyzer, CorrelationStats, EventChain, EventCorrelation,
 };
 pub use counterfactual::{
-    CounterfactualAnalysis, CounterfactualAnalyzer, CounterfactualScenario, CounterfactualStats,
-    CriticalCausalLink, ScenarioImpact,
+    CounterfactualAnalysis, CounterfactualAnalyzer, CounterfactualScenario, CriticalCausalLink,
 };
 pub use coverage_evolution::{
     CoverageEvolutionAnalyzer, CoverageEvolutionQuery, CoverageEvolutionStats, CoverageGap,

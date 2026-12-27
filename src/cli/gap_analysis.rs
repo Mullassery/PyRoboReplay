@@ -7,11 +7,33 @@ use crate::analyzers::{RealityGapFinding, Severity};
 /// Format gap findings for display
 pub struct GapFormatter {
     detail: bool,
+    not_run: Vec<(&'static str, &'static str)>,
 }
 
 impl GapFormatter {
     pub fn new(detail: bool) -> Self {
-        GapFormatter { detail }
+        GapFormatter {
+            detail,
+            not_run: Vec::new(),
+        }
+    }
+
+    /// Name the checks that had no input, so an empty result is not read as a pass
+    pub fn with_checks_not_run(mut self, not_run: Vec<(&'static str, &'static str)>) -> Self {
+        self.not_run = not_run;
+        self
+    }
+
+    fn not_run_text(&self) -> String {
+        if self.not_run.is_empty() {
+            return String::new();
+        }
+        let mut text =
+            String::from("Checks not run, because this recording has no input for them:\n");
+        for (check, needs) in &self.not_run {
+            text.push_str(&format!("  - {check} (needs {needs})\n"));
+        }
+        text
     }
 
     /// Format findings as text (human-readable, terminal-friendly)
@@ -19,7 +41,8 @@ impl GapFormatter {
         let mut output = String::new();
 
         if findings.is_empty() {
-            output.push_str("✅ No reality gaps detected - simulation appears well-calibrated\n");
+            output.push_str("No reality gaps found by the checks that ran.\n");
+            output.push_str(&self.not_run_text());
             return output;
         }
 
@@ -56,6 +79,7 @@ impl GapFormatter {
         for (idx, finding) in findings.iter().enumerate() {
             output.push_str(&self.format_finding(idx + 1, finding));
         }
+        output.push_str(&self.not_run_text());
 
         output
     }
@@ -83,6 +107,9 @@ impl GapFormatter {
 
         serde_json::json!({
             "findings": findings_json,
+            "checks_not_run": self.not_run.iter().map(|(check, needs)| {
+                serde_json::json!({"check": check, "needs": needs})
+            }).collect::<Vec<_>>(),
             "summary": {
                 "total": findings.len(),
                 "critical": findings.iter().filter(|f| f.severity == Severity::Critical).count(),
@@ -203,7 +230,7 @@ impl GapFormatter {
 <body>
     <div class="header">
         <h1>🔍 Reality Gap Analysis Report</h1>
-        <p>PyRoboReplay v2.0 - Sim-to-Real Diagnostics</p>"#,
+        <p>PyRoboReplay - Sim-to-Real Diagnostics</p>"#,
         );
 
         html.push_str(&format!("        <p><code>{}</code></p>\n", mission_id));
@@ -295,6 +322,17 @@ impl GapFormatter {
             }
 
             html.push_str("    </div>\n");
+        }
+
+        if findings.is_empty() {
+            html.push_str("    <p>No reality gaps found by the checks that ran.</p>\n");
+        }
+        if !self.not_run.is_empty() {
+            html.push_str("    <h2>Checks not run</h2>\n    <ul>\n");
+            for (check, needs) in &self.not_run {
+                html.push_str(&format!("        <li>{check} (needs {needs})</li>\n"));
+            }
+            html.push_str("    </ul>\n");
         }
 
         html.push_str("</body></html>");

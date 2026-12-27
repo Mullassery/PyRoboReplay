@@ -43,9 +43,8 @@ impl ExplanationGenerator {
             .unwrap_or_else(|| "unknown".to_string());
 
         format!(
-            "The robot detected an obstacle at {:.2}m distance (alert threshold: {:.2}m). \
-             The LiDAR sensor triggered a collision warning, causing the planner to halt movement. \
-             This is typically correct behavior unless the obstacle is a false positive.",
+            "The nearest LiDAR return was an obstacle at {} m (near-collision threshold: {} m). \
+             The recording does not show whether the planner reacted, or whether the return was a false positive.",
             min_range, threshold
         )
     }
@@ -63,7 +62,7 @@ impl ExplanationGenerator {
             .unwrap_or_else(|| "unknown".to_string());
 
         format!(
-            "The camera perception system produced {} low-confidence detections out of {} total detections. \
+            "{} of {} detections had low confidence. \
              This may indicate poor lighting, occlusion, or objects at the detection boundary. \
              The robot may fail to recognize important objects or generate false positives.",
             low_conf_count, total
@@ -80,12 +79,12 @@ impl ExplanationGenerator {
             .evidence
             .get("gap_seconds")
             .cloned()
-            .unwrap_or_else(|| "several seconds".to_string());
+            .unwrap_or_else(|| "several".to_string());
 
         format!(
-            "The {} sensor stopped reporting data for {}. \
+            "The {} sensor stopped reporting data for {} seconds. \
              This gap may indicate a hardware failure, network issue, or driver crash. \
-             During this period, the robot was flying blind and unable to perceive its environment correctly.",
+             The robot had no new data from this sensor during the gap.",
             sensor, gap
         )
     }
@@ -119,8 +118,7 @@ impl ExplanationGenerator {
 
         format!(
             "The navigation system performed {} path replanning attempts in rapid succession. \
-             This indicates the robot detected obstacles, attempted to navigate around them, but kept encountering new obstacles. \
-             The robot is likely stuck in a confined space or surrounded by dynamic obstacles it cannot navigate through.",
+             This may mean the robot was stuck in a confined space or kept meeting new obstacles.",
             replan_count
         )
     }

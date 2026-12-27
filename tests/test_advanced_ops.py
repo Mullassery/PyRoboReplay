@@ -116,7 +116,9 @@ def test_phase17_counterfactual():
     )
     assert payload["affected_events"] == [1]
     assert payload["original_outcome"] == "Mission success"
-    assert payload["outcome_change_magnitude"] > 0
+    assert payload["alternative_outcome"] is None
+    assert payload["outcome_change_magnitude"] is None
+    assert payload["confidence"] is None
 
 
 def test_phase18_fleet_learning():

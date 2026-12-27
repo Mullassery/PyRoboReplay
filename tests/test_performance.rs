@@ -246,7 +246,7 @@ fn test_geojson_export_1000_failures_latency() {
     }
 
     let start = Instant::now();
-    let _geojson = GeospatialExporter::failures_to_geojson(&failures);
+    let _geojson = GeospatialExporter::failures_to_geojson(&failures, &[]);
     let elapsed = start.elapsed();
 
     println!("GeoJSON export 1000 failures: {}ms", elapsed.as_millis());
@@ -267,7 +267,7 @@ fn test_kml_export_1000_failures_latency() {
     }
 
     let start = Instant::now();
-    let _kml = GeospatialExporter::to_kml(&failures);
+    let _kml = GeospatialExporter::to_kml(&failures, &[]);
     let elapsed = start.elapsed();
 
     println!("KML export 1000 failures: {}ms", elapsed.as_millis());
@@ -314,7 +314,7 @@ fn test_full_pipeline_1000_events_latency() {
         let _actions = ActionRecommender::recommend(failure);
     }
 
-    let _geojson = GeospatialExporter::failures_to_geojson(&failures);
+    let _geojson = GeospatialExporter::failures_to_geojson(&failures, &[]);
 
     let elapsed = start.elapsed();
 

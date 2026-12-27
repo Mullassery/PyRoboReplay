@@ -1,5 +1,6 @@
+use crate::cli::keyboard::SHORTCUTS;
 use crate::cli::lidar_viz::{LidarVisualization, LidarVizConfig};
-use crate::core::event::MissionRecord;
+use crate::core::event::{LidarData, MissionEvent, MissionRecord};
 use crossbeam_channel::{Receiver, Sender};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent},
@@ -11,10 +12,11 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, List, ListItem, Paragraph},
+    widgets::{Block, Borders, Clear, Gauge, List, ListItem, Paragraph},
     Frame, Terminal,
 };
 use std::io;
+use std::time::{Duration, Instant};
 
 /// Below this size, panels can't lay out sensibly (ratatui doesn't panic on
 /// tiny areas, but content gets silently clipped/garbled) -- show an explicit
@@ -26,6 +28,7 @@ const MIN_TERMINAL_HEIGHT: u16 = 15;
 /// `event_index` at the given panel size.
 struct LidarRenderRequest {
     event_index: usize,
+    scan: LidarData,
     width: usize,
     height: usize,
 }
@@ -43,35 +46,14 @@ struct LidarRenderResult {
 /// thread. Bounded, capacity-1 channels in both directions: the UI thread
 /// uses `try_send`, so if the worker is still busy on a previous frame it
 /// simply skips queuing another request rather than blocking -- the next
-/// redraw will pick up whatever the worker finishes. This is the
-/// crossbeam-channel worker pattern the per-frame decode/render path needs
-/// to exist *before* real per-event decoding (currently a synthetic
-/// demonstration pattern -- see the loop below) replaces it, so adding that
-/// later doesn't mean retrofitting threading onto an already-blocking UI.
+/// redraw will pick up whatever the worker finishes.
 fn spawn_lidar_worker() -> (Sender<LidarRenderRequest>, Receiver<LidarRenderResult>) {
     let (req_tx, req_rx) = crossbeam_channel::bounded::<LidarRenderRequest>(1);
     let (res_tx, res_rx) = crossbeam_channel::bounded::<LidarRenderResult>(1);
 
     std::thread::spawn(move || {
         while let Ok(request) = req_rx.recv() {
-            let config = LidarVizConfig {
-                width: request.width,
-                height: request.height,
-                ..Default::default()
-            };
-
-            let mut viz = LidarVisualization::new(&config);
-            // Sample readings (in production, would extract from the real
-            // event) -- the point of this worker is *where* this computation
-            // runs, not what it computes; a real decoder slots in here later
-            // without touching the threading.
-            for angle in (0..360).step_by(5) {
-                let angle_f = angle as f32;
-                let range = 10.0 + (angle_f.sin() * 5.0);
-                let intensity = Some(0.5 + (angle_f.cos() * 0.5).abs());
-                viz.add_reading(angle_f, range, intensity, &config);
-            }
-            let text = viz.render();
+            let text = render_scan(&request.scan, request.width, request.height);
 
             let result = LidarRenderResult {
                 event_index: request.event_index,
@@ -90,41 +72,69 @@ fn spawn_lidar_worker() -> (Sender<LidarRenderRequest>, Receiver<LidarRenderResu
     (req_tx, res_rx)
 }
 
+/// Draw the recorded ranges of one scan.
+fn render_scan(scan: &LidarData, width: usize, height: usize) -> String {
+    let farthest = scan
+        .ranges
+        .iter()
+        .copied()
+        .filter(|r| r.is_finite() && *r <= scan.range_max)
+        .fold(0.0_f32, f32::max);
+    let defaults = LidarVizConfig::default();
+    let config = LidarVizConfig {
+        width,
+        height,
+        min_range: scan.range_min,
+        max_range: if farthest > 0.0 {
+            farthest
+        } else {
+            defaults.max_range
+        },
+        ..defaults
+    };
+
+    let mut viz = LidarVisualization::new(&config);
+    for (i, &range) in scan.ranges.iter().enumerate() {
+        // Infinity and NaN mean "no return", and so does a range past the limit
+        if !range.is_finite() || range > scan.range_max {
+            continue;
+        }
+        let angle = (scan.min_angle + i as f32 * scan.angle_increment).to_degrees();
+        // Without recorded intensities, draw every return at full strength
+        let intensity = match &scan.intensities {
+            Some(values) => values.get(i).copied(),
+            None => Some(1.0),
+        };
+        viz.add_reading(angle, range, intensity, &config);
+    }
+    viz.render()
+}
+
 pub struct ReplayState {
     mission: MissionRecord,
     current_index: usize,
     is_playing: bool,
+    show_help: bool,
     playback_speed: f32,
-    selected_sensors: Vec<String>,
-    #[allow(dead_code)]
-    all_sensors: Vec<String>,
+    /// Mission time reached so far. It runs ahead of the current event during
+    /// a gap in the recording.
+    playhead: Option<chrono::DateTime<chrono::Utc>>,
     lidar_request_tx: Sender<LidarRenderRequest>,
     lidar_result_rx: Receiver<LidarRenderResult>,
     lidar_cache: Option<LidarRenderResult>,
 }
 
 impl ReplayState {
-    pub fn new(mission: MissionRecord, sensors: Option<Vec<String>>) -> Self {
-        // Get all available sensors from mission
-        let all_sensors: Vec<String> = mission
-            .events
-            .iter()
-            .filter_map(|e| e.sensor_type())
-            .map(|s| s.to_string())
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-
-        let selected_sensors = sensors.unwrap_or_else(|| all_sensors.clone());
+    pub fn new(mission: MissionRecord) -> Self {
         let (lidar_request_tx, lidar_result_rx) = spawn_lidar_worker();
 
         Self {
+            playhead: mission.events.first().map(|e| e.timestamp()),
             mission,
             current_index: 0,
             is_playing: false,
+            show_help: false,
             playback_speed: 1.0,
-            selected_sensors,
-            all_sensors,
             lidar_request_tx,
             lidar_result_rx,
             lidar_cache: None,
@@ -154,12 +164,18 @@ impl ReplayState {
         &mut self,
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut last_tick = Instant::now();
         loop {
+            let now = Instant::now();
+            self.advance_playback(now - last_tick);
+            last_tick = now;
+
             // Draw UI
             terminal.draw(|f| self.draw_ui(f))?;
 
             // Handle input
-            if crossterm::event::poll(std::time::Duration::from_millis(100))? {
+            let wait = if self.is_playing { 33 } else { 100 };
+            if crossterm::event::poll(Duration::from_millis(wait))? {
                 if let Event::Key(key) = event::read()? {
                     if !self.handle_key(key) {
                         break;
@@ -173,7 +189,7 @@ impl ReplayState {
                 // and re-requesting a lidar frame -- for every single queued
                 // event during a fast scrub is wasted work nobody sees, since
                 // only the state after the burst is ever actually rendered.
-                while crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                while crossterm::event::poll(Duration::from_millis(0))? {
                     if let Event::Key(key) = event::read()? {
                         if !self.handle_key(key) {
                             return Ok(());
@@ -194,23 +210,47 @@ impl ReplayState {
             KeyCode::Left | KeyCode::Char('p') => self.previous_event(),
             KeyCode::Up => self.playback_speed = (self.playback_speed * 1.5).min(4.0),
             KeyCode::Down => self.playback_speed = (self.playback_speed / 1.5).max(0.25),
-            KeyCode::Home => self.current_index = 0,
-            KeyCode::End => self.current_index = self.mission.events.len().saturating_sub(1),
-            KeyCode::Char('?') => {
-                // Show help (in real impl, would toggle help panel)
-            }
+            KeyCode::Char('?') => self.show_help = !self.show_help,
+            KeyCode::Home => self.jump_to(0),
+            KeyCode::End => self.jump_to(self.mission.events.len().saturating_sub(1)),
             _ => {}
         }
         true
     }
 
     fn next_event(&mut self) {
-        self.current_index =
-            (self.current_index + 1).min(self.mission.events.len().saturating_sub(1));
+        self.jump_to((self.current_index + 1).min(self.mission.events.len().saturating_sub(1)));
     }
 
     fn previous_event(&mut self) {
-        self.current_index = self.current_index.saturating_sub(1);
+        self.jump_to(self.current_index.saturating_sub(1));
+    }
+
+    fn jump_to(&mut self, index: usize) {
+        self.current_index = index;
+        self.playhead = self.mission.events.get(index).map(|e| e.timestamp());
+    }
+
+    /// Move through the mission by `elapsed` real time at the chosen speed,
+    /// keeping the recorded spacing between events. Pauses on the last event.
+    fn advance_playback(&mut self, elapsed: Duration) {
+        if !self.is_playing {
+            return;
+        }
+        let Some(playhead) = self.playhead else {
+            self.is_playing = false;
+            return;
+        };
+        let step = elapsed.mul_f32(self.playback_speed);
+        let playhead = playhead + chrono::Duration::nanoseconds(step.as_nanos() as i64);
+        self.playhead = Some(playhead);
+        while let Some(next) = self.mission.events.get(self.current_index + 1) {
+            if next.timestamp() > playhead {
+                return;
+            }
+            self.current_index += 1;
+        }
+        self.is_playing = false;
     }
 
     fn draw_ui(&mut self, f: &mut Frame) {
@@ -235,7 +275,10 @@ impl ReplayState {
 
         // Check if current event is a lidar scan
         let is_lidar_event = self.current_index < self.mission.events.len()
-            && self.mission.events[self.current_index].event_type() == "LidarScan";
+            && matches!(
+                self.mission.events[self.current_index],
+                MissionEvent::LidarScan { .. }
+            );
 
         // Main layout: header, timeline, event details/lidar, footer
         let chunks = Layout::default()
@@ -279,6 +322,10 @@ impl ReplayState {
 
         // Footer (help)
         self.draw_footer(f, chunks[3]);
+
+        if self.show_help {
+            draw_help(f, size);
+        }
     }
 
     fn draw_header(&self, f: &mut Frame, area: ratatui::layout::Rect) {
@@ -288,7 +335,7 @@ impl ReplayState {
             "⏸ Paused"
         };
         let title = format!(
-            "{}  {}x  Events: {}",
+            "{}  {:.2}x  Events: {}",
             status,
             self.playback_speed,
             self.mission.events.len()
@@ -307,23 +354,25 @@ impl ReplayState {
     }
 
     fn draw_timeline(&self, f: &mut Frame, area: ratatui::layout::Rect) {
-        let filtered_events: Vec<_> = self
+        // Only the rows that fit, keeping the current event in view
+        let rows = area.height.saturating_sub(2) as usize;
+        let total = self.mission.events.len();
+        let first = self
+            .current_index
+            .saturating_sub(rows / 2)
+            .min(total.saturating_sub(rows));
+
+        let items: Vec<ListItem> = self
             .mission
             .events
             .iter()
             .enumerate()
-            .filter(|(_, e)| {
-                e.sensor_type()
-                    .is_some_and(|st| self.selected_sensors.contains(&st.to_string()))
-            })
-            .collect();
-
-        let items: Vec<ListItem> = filtered_events
-            .iter()
+            .skip(first)
+            .take(rows)
             .map(|(orig_idx, event)| {
                 let timestamp = event.timestamp().format("%H:%M:%S%.3f");
                 let event_type = event.event_type();
-                let is_current = *orig_idx == self.current_index;
+                let is_current = orig_idx == self.current_index;
                 let marker = if is_current { "→ " } else { "  " };
 
                 let text = format!(
@@ -391,7 +440,7 @@ impl ReplayState {
         let progress = if self.mission.events.is_empty() {
             0.0
         } else {
-            (self.current_index as f64 / self.mission.events.len() as f64) * 100.0
+            ((self.current_index + 1) as f64 / self.mission.events.len() as f64) * 100.0
         };
 
         let gauge = Gauge::default()
@@ -401,7 +450,7 @@ impl ReplayState {
             .label(format!(
                 "{:.1}% ({}/{})",
                 progress,
-                self.current_index,
+                (self.current_index + 1).min(self.mission.events.len()),
                 self.mission.events.len()
             ));
 
@@ -413,10 +462,10 @@ impl ReplayState {
             return;
         }
 
-        let event = &self.mission.events[self.current_index];
-        if event.event_type() != "LidarScan" {
+        let MissionEvent::LidarScan { data: scan, .. } = &self.mission.events[self.current_index]
+        else {
             return;
-        }
+        };
 
         let width = (area.width as usize).saturating_sub(4).max(40);
         let height = (area.height as usize).saturating_sub(4).max(10);
@@ -444,6 +493,7 @@ impl ReplayState {
             // moved on to a different event anyway.
             let _ = self.lidar_request_tx.try_send(LidarRenderRequest {
                 event_index: self.current_index,
+                scan: scan.clone(),
                 width,
                 height,
             });
@@ -488,6 +538,8 @@ impl ReplayState {
             Span::styled("Step", Style::default().fg(Color::Yellow)),
             Span::raw(" | ↑↓: "),
             Span::styled("Speed", Style::default().fg(Color::Yellow)),
+            Span::raw(" | ?: "),
+            Span::styled("Help", Style::default().fg(Color::Yellow)),
             Span::raw(" | Q: "),
             Span::styled("Quit", Style::default().fg(Color::Yellow)),
         ];
@@ -500,13 +552,32 @@ impl ReplayState {
     }
 }
 
+/// Draw the key list over the middle of the screen.
+fn draw_help(f: &mut Frame, screen: Rect) {
+    let width = 44.min(screen.width);
+    let height = (SHORTCUTS.len() as u16 + 2).min(screen.height);
+    let area = Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    };
+    let lines: Vec<Line> = SHORTCUTS
+        .iter()
+        .map(|(key, action)| Line::from(format!(" {key:<10} {action}")))
+        .collect();
+    f.render_widget(Clear, area);
+    f.render_widget(
+        Paragraph::new(lines).block(Block::default().title("Keys").borders(Borders::ALL)),
+        area,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::event::{MissionEvent, MissionRecord};
     use chrono::Utc;
     use ratatui::backend::TestBackend;
-    use std::time::Duration;
 
     fn nav_event(robot_id: &str) -> MissionEvent {
         MissionEvent::NavigationDecision {
@@ -514,6 +585,19 @@ mod tests {
             timestamp: Utc::now(),
             decision_type: "test".to_string(),
             rationale: None,
+        }
+    }
+
+    fn scan(ranges: Vec<f32>) -> LidarData {
+        LidarData {
+            angle_increment: std::f32::consts::TAU / ranges.len() as f32,
+            ranges,
+            intensities: None,
+            frame_id: "laser".to_string(),
+            min_angle: 0.0,
+            max_angle: std::f32::consts::TAU,
+            range_min: 0.1,
+            range_max: 30.0,
         }
     }
 
@@ -534,6 +618,7 @@ mod tests {
         req_tx
             .send(LidarRenderRequest {
                 event_index: 3,
+                scan: scan(vec![2.0; 8]),
                 width: 50,
                 height: 20,
             })
@@ -557,6 +642,7 @@ mod tests {
             req_tx
                 .send(LidarRenderRequest {
                     event_index: i,
+                    scan: scan(vec![2.0; 8]),
                     width: 40,
                     height: 15,
                 })
@@ -581,7 +667,7 @@ mod tests {
     #[test]
     fn next_and_previous_event_clamp_at_bounds() {
         let mission = mission_with_events(3);
-        let mut state = ReplayState::new(mission, None);
+        let mut state = ReplayState::new(mission);
 
         assert_eq!(state.current_index, 0);
         state.previous_event(); // already at 0, must not underflow
@@ -596,7 +682,7 @@ mod tests {
     #[test]
     fn handle_key_toggles_play_state_and_clamps_speed() {
         let mission = mission_with_events(2);
-        let mut state = ReplayState::new(mission, None);
+        let mut state = ReplayState::new(mission);
 
         assert!(!state.is_playing);
         state.handle_key(KeyEvent::from(KeyCode::Char(' ')));
@@ -616,7 +702,7 @@ mod tests {
     #[test]
     fn handle_key_quit_returns_false() {
         let mission = mission_with_events(1);
-        let mut state = ReplayState::new(mission, None);
+        let mut state = ReplayState::new(mission);
         assert!(!state.handle_key(KeyEvent::from(KeyCode::Char('q'))));
     }
 
@@ -625,7 +711,7 @@ mod tests {
     #[test]
     fn draw_ui_shows_warning_below_minimum_terminal_size() {
         let mission = mission_with_events(1);
-        let mut state = ReplayState::new(mission, None);
+        let mut state = ReplayState::new(mission);
 
         let backend = TestBackend::new(MIN_TERMINAL_WIDTH - 5, MIN_TERMINAL_HEIGHT - 5);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -644,7 +730,7 @@ mod tests {
     #[test]
     fn draw_ui_renders_normal_layout_above_minimum_terminal_size() {
         let mission = mission_with_events(1);
-        let mut state = ReplayState::new(mission, None);
+        let mut state = ReplayState::new(mission);
 
         let backend = TestBackend::new(MIN_TERMINAL_WIDTH + 40, MIN_TERMINAL_HEIGHT + 20);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -660,5 +746,164 @@ mod tests {
         assert!(!buffer_text.contains("Too Small"));
         // The normal layout renders the timeline panel's title.
         assert!(buffer_text.contains("Timeline"));
+    }
+
+    // --- Playback ---
+
+    /// One event per second of mission time.
+    fn mission_at_one_hertz(count: i64) -> MissionRecord {
+        let start = Utc::now();
+        let mut mission = MissionRecord::new("playback");
+        for i in 0..count {
+            mission.add_event(MissionEvent::NavigationDecision {
+                robot_id: "r1".to_string(),
+                timestamp: start + chrono::Duration::seconds(i),
+                decision_type: "test".to_string(),
+                rationale: None,
+            });
+        }
+        mission
+    }
+
+    #[test]
+    fn playback_follows_recorded_time_and_speed() {
+        let mut state = ReplayState::new(mission_at_one_hertz(10));
+        state.advance_playback(Duration::from_secs(5));
+        assert_eq!(state.current_index, 0, "paused playback must not move");
+
+        state.is_playing = true;
+        state.advance_playback(Duration::from_millis(600));
+        assert_eq!(state.current_index, 0);
+        state.advance_playback(Duration::from_millis(600));
+        assert_eq!(state.current_index, 1, "time adds up across frames");
+
+        state.playback_speed = 4.0;
+        state.advance_playback(Duration::from_secs(1));
+        assert_eq!(state.current_index, 5);
+
+        state.advance_playback(Duration::from_secs(60));
+        assert_eq!(state.current_index, 9);
+        assert!(!state.is_playing, "playback pauses on the last event");
+    }
+
+    #[test]
+    fn stepping_moves_the_playhead() {
+        let mut state = ReplayState::new(mission_at_one_hertz(10));
+        state.handle_key(KeyEvent::from(KeyCode::End));
+        state.handle_key(KeyEvent::from(KeyCode::Home));
+        state.is_playing = true;
+        state.advance_playback(Duration::from_millis(1500));
+        assert_eq!(state.current_index, 1);
+    }
+
+    // --- Lidar drawing uses the recorded scan ---
+
+    #[test]
+    fn scan_drawing_depends_on_the_recorded_ranges() {
+        let near_right = render_scan(&scan(vec![2.0, 10.0, 10.0, 10.0]), 60, 24);
+        let near_left = render_scan(&scan(vec![10.0, 10.0, 2.0, 10.0]), 60, 24);
+        assert_ne!(near_right, near_left);
+
+        let blank = render_scan(&scan(vec![f32::INFINITY, f32::NAN]), 60, 24);
+        assert!(!blank.contains('█'), "no return must draw no obstacle");
+        assert!(near_right.contains('█'));
+    }
+
+    #[test]
+    fn a_lidar_event_shows_the_lidar_pane_and_a_long_timeline_scrolls() {
+        let mut mission = mission_with_events(200);
+        mission.add_event(MissionEvent::LidarScan {
+            robot_id: "last_robot".to_string(),
+            timestamp: Utc::now(),
+            data: scan(vec![2.0; 8]),
+        });
+        let mut state = ReplayState::new(mission);
+        state.handle_key(KeyEvent::from(KeyCode::End));
+
+        let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+        terminal.draw(|f| state.draw_ui(f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("Lidar"));
+        assert!(text.contains("last_robot"));
+    }
+
+    // --- Help ---
+
+    #[test]
+    fn every_listed_key_does_something() {
+        for (keys, action) in SHORTCUTS {
+            for key in keys.split(" or ") {
+                let code = match key {
+                    "Space" => KeyCode::Char(' '),
+                    "→" => KeyCode::Right,
+                    "←" => KeyCode::Left,
+                    "↑" => KeyCode::Up,
+                    "↓" => KeyCode::Down,
+                    "Home" => KeyCode::Home,
+                    "End" => KeyCode::End,
+                    "Esc" => KeyCode::Esc,
+                    other => KeyCode::Char(other.chars().next().unwrap()),
+                };
+                let mut state = ReplayState::new(mission_with_events(3));
+                state.jump_to(1);
+                let before = (
+                    state.current_index,
+                    state.is_playing,
+                    state.show_help,
+                    state.playback_speed,
+                );
+                let keeps_running = state.handle_key(KeyEvent::from(code));
+                let after = (
+                    state.current_index,
+                    state.is_playing,
+                    state.show_help,
+                    state.playback_speed,
+                );
+                assert!(!keeps_running || before != after, "{key}: {action}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_keyboard_guide_lists_the_same_keys() {
+        let guide = include_str!("../../docs/KEYBOARD_SHORTCUTS.md");
+        let rows = guide.lines().filter(|l| l.starts_with("| `")).count();
+        assert_eq!(rows, SHORTCUTS.len());
+        for (keys, action) in SHORTCUTS {
+            let keys = keys
+                .split(" or ")
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            assert!(guide.contains(&format!("| {keys} | {action} |")), "{keys}");
+        }
+    }
+
+    #[test]
+    fn help_panel_opens_and_closes() {
+        let mut state = ReplayState::new(mission_with_events(1));
+        let shown = |state: &mut ReplayState| {
+            let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+            terminal.draw(|f| state.draw_ui(f)).unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            text.contains("Show or hide this help")
+        };
+        assert!(!shown(&mut state));
+        state.handle_key(KeyEvent::from(KeyCode::Char('?')));
+        assert!(shown(&mut state));
+        state.handle_key(KeyEvent::from(KeyCode::Char('?')));
+        assert!(!shown(&mut state));
     }
 }

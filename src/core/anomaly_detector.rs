@@ -14,7 +14,8 @@ pub struct Failure {
     pub timestamp: DateTime<Utc>,
     /// Timestamp as Unix timestamp for Python
     pub timestamp_seconds: f64,
-    /// Confidence score (0.0-1.0)
+    /// How far the measurement is past the detector's threshold: 0.0 at the
+    /// threshold, approaching 1.0 far beyond it. Not a probability.
     pub confidence: f32,
     /// Severity level
     pub severity: String, // "critical", "high", "medium", "low"
@@ -58,6 +59,15 @@ impl Failure {
     pub fn with_evidence(mut self, key: String, value: String) -> Self {
         self.evidence.insert(key, value);
         self
+    }
+}
+
+/// Score for a measurement that fails by exceeding `threshold`.
+fn score_above(value: f64, threshold: f64) -> f32 {
+    if value > threshold {
+        (1.0 - threshold / value) as f32
+    } else {
+        0.0
     }
 }
 
@@ -146,52 +156,50 @@ impl AnomalyDetector {
     }
 
     /// Detect perception failures (low detection confidence)
+    ///
+    /// Uses recorded detections that carry a confidence. Camera frames alone
+    /// say nothing about detection quality, so they are not counted.
     pub fn detect_perception_failure(&self) -> Vec<Failure> {
-        let mut failures = Vec::new();
-        let low_confidence_count = 0;
-        let mut total_frames = 0;
-
+        let mut total = 0usize;
+        let mut low = 0usize;
+        let mut first_low = None;
         for event in &self.events {
-            if let MissionEvent::CameraFrame { .. } = event {
-                total_frames += 1;
-                // Placeholder for detection logic
-                // In a real implementation, we'd parse detections from camera data
-                // For now, we track that cameras are present
-            }
-        }
-
-        // Only report if we have actual low-confidence data
-        if low_confidence_count > 0 && total_frames > 10 {
-            if let Some(MissionEvent::CameraFrame { timestamp, .. }) = self.events.last() {
-                let ratio = low_confidence_count as f32 / total_frames as f32;
-                if ratio > 0.3 {
-                    let mut failure = Failure::new(
-                        "perception_failure".to_string(),
-                        *timestamp,
-                        ratio * 0.9,
-                        "medium".to_string(),
-                        format!(
-                            "{:.0}% of detections below confidence threshold ({:.0}%)",
-                            ratio * 100.0,
-                            self.perception_confidence_threshold * 100.0
-                        ),
-                    )
-                    .with_system("camera".to_string())
-                    .with_system("perception".to_string());
-
-                    failure.evidence.insert(
-                        "low_confidence_count".to_string(),
-                        low_confidence_count.to_string(),
-                    );
-                    failure
-                        .evidence
-                        .insert("total_frames".to_string(), total_frames.to_string());
-                    failures.push(failure);
+            if let MissionEvent::ObstacleDetected {
+                timestamp,
+                confidence: Some(confidence),
+                ..
+            } = event
+            {
+                total += 1;
+                if *confidence < self.perception_confidence_threshold {
+                    low += 1;
+                    first_low.get_or_insert(*timestamp);
                 }
             }
         }
 
-        failures
+        let Some(timestamp) = first_low else {
+            return Vec::new();
+        };
+        let ratio = low as f32 / total as f32;
+        if total <= 10 || ratio <= 0.3 {
+            return Vec::new();
+        }
+
+        vec![Failure::new(
+            "perception_failure".to_string(),
+            timestamp,
+            score_above(ratio as f64, 0.3),
+            "medium".to_string(),
+            format!(
+                "{:.0}% of detections below confidence threshold ({:.0}%)",
+                ratio * 100.0,
+                self.perception_confidence_threshold * 100.0
+            ),
+        )
+        .with_system("perception".to_string())
+        .with_evidence("low_confidence_count".to_string(), low.to_string())
+        .with_evidence("total_detections".to_string(), total.to_string())]
     }
 
     /// Detect sensor dropout (sudden stop in data stream)
@@ -221,7 +229,7 @@ impl AnomalyDetector {
                     let mut failure = Failure::new(
                         "sensor_dropout".to_string(),
                         last_ts,
-                        0.80,
+                        score_above(gap_seconds, 1.0),
                         "high".to_string(),
                         format!(
                             "{} sensor stopped reporting {:.2}s ago",
@@ -278,7 +286,7 @@ impl AnomalyDetector {
                 let mut failure = Failure::new(
                     "communication_loss".to_string(),
                     message_timestamps[message_timestamps.len() - 1],
-                    0.75,
+                    score_above(max_gap, avg_gap * 3.0),
                     "high".to_string(),
                     format!(
                         "Communication dropout detected: max gap {:.3}s (avg: {:.3}s)",
@@ -303,35 +311,33 @@ impl AnomalyDetector {
 
     /// Detect navigation deadlock (no progress despite replanning)
     pub fn detect_navigation_deadlock(&self) -> Vec<Failure> {
-        let mut failures = Vec::new();
-        let mut decision_count = 0;
+        const MAX_DECISIONS: usize = 20;
+        let decisions: Vec<DateTime<Utc>> = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                MissionEvent::NavigationDecision { timestamp, .. } => Some(*timestamp),
+                _ => None,
+            })
+            .collect();
 
-        for event in &self.events {
-            if let MissionEvent::NavigationDecision { timestamp, .. } = event {
-                decision_count += 1;
-
-                // If too many replans with short duration, likely deadlock
-                if decision_count > 20 {
-                    let mut failure = Failure::new(
-                        "navigation_deadlock".to_string(),
-                        *timestamp,
-                        0.75,
-                        "high".to_string(),
-                        format!("Navigation deadlock: {} replans detected", decision_count),
-                    )
-                    .with_system("planner".to_string())
-                    .with_system("navigation".to_string());
-
-                    failure
-                        .evidence
-                        .insert("replan_count".to_string(), decision_count.to_string());
-                    failures.push(failure);
-                    break;
-                }
-            }
-        }
-
-        failures
+        // Reported at the decision that passed the limit
+        let Some(&timestamp) = decisions.get(MAX_DECISIONS) else {
+            return Vec::new();
+        };
+        vec![Failure::new(
+            "navigation_deadlock".to_string(),
+            timestamp,
+            score_above(decisions.len() as f64, MAX_DECISIONS as f64),
+            "high".to_string(),
+            format!(
+                "Possible navigation deadlock: {} navigation decisions",
+                decisions.len()
+            ),
+        )
+        .with_system("planner".to_string())
+        .with_system("navigation".to_string())
+        .with_evidence("replan_count".to_string(), decisions.len().to_string())]
     }
 
     /// Detect localization loss (low pose confidence)
@@ -349,7 +355,7 @@ impl AnomalyDetector {
                     let mut failure = Failure::new(
                         "localization_loss".to_string(),
                         *timestamp,
-                        0.80,
+                        (1.0 - conf / 0.5).clamp(0.0, 1.0),
                         "high".to_string(),
                         format!("Localization confidence low: {:.1}%", conf * 100.0),
                     )
@@ -406,7 +412,7 @@ impl AnomalyDetector {
                 let mut failure = Failure::new(
                     "oscillation".to_string(),
                     *end.0,
-                    0.70,
+                    score_above(direction_changes as f64, positions.len() as f64 / 3.0),
                     "medium".to_string(),
                     format!(
                         "Oscillating movement: {} direction changes, velocity {:.2} m/s",
@@ -451,7 +457,7 @@ impl AnomalyDetector {
                         let mut failure = Failure::new(
                             "costmap_anomaly".to_string(),
                             *timestamp,
-                            0.65,
+                            score_above(change_ratio as f64, 0.8),
                             "low".to_string(),
                             format!(
                                 "Costmap sudden change: {} obstacles (was {}), {:.0}% change",
@@ -497,5 +503,58 @@ mod tests {
     fn test_detector_creation() {
         let detector = AnomalyDetector::new(vec![]);
         assert_eq!(detector.lidar_threshold, 0.5);
+    }
+
+    #[test]
+    fn score_grows_with_the_measurement() {
+        assert_eq!(score_above(1.0, 1.0), 0.0);
+        assert_eq!(score_above(2.0, 1.0), 0.5);
+        assert!(score_above(10.0, 1.0) > score_above(2.0, 1.0));
+    }
+
+    fn poses(confidence: f32) -> f32 {
+        let event = MissionEvent::RobotPose {
+            robot_id: "r1".to_string(),
+            timestamp: Utc::now(),
+            pose: crate::core::event::Pose {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+            },
+            confidence: Some(confidence),
+        };
+        AnomalyDetector::new(vec![event]).detect_localization_loss()[0].confidence
+    }
+
+    #[test]
+    fn worse_localization_scores_higher() {
+        assert!(poses(0.05) > poses(0.45));
+    }
+
+    #[test]
+    fn deadlock_counts_every_decision() {
+        let start = Utc::now();
+        let decisions = |count: i64| -> Vec<MissionEvent> {
+            (0..count)
+                .map(|i| MissionEvent::NavigationDecision {
+                    robot_id: "r1".to_string(),
+                    timestamp: start + chrono::Duration::seconds(i),
+                    decision_type: "replan".to_string(),
+                    rationale: None,
+                })
+                .collect()
+        };
+        assert!(AnomalyDetector::new(decisions(20))
+            .detect_navigation_deadlock()
+            .is_empty());
+        let failures = AnomalyDetector::new(decisions(40)).detect_navigation_deadlock();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].evidence["replan_count"], "40");
+        assert_eq!(failures[0].confidence, 0.5);
+        assert_eq!(failures[0].timestamp, start + chrono::Duration::seconds(20));
     }
 }

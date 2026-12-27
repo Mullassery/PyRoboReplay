@@ -140,15 +140,19 @@ Pass the `graph` object returned by `phase16.causal_graph` (or any valid
 ```json
 {
   "affected_events": [1],
-  "alternative_outcome": "Mission delayed by ~1 events",
-  "confidence": 0.83,
+  "alternative_outcome": null,
+  "confidence": null,
   "divergence_point": 1,
   "original_outcome": "Mission success",
-  "outcome_change_magnitude": 0.5,
+  "outcome_change_magnitude": null,
   "query": {"query_type": "remove_node", "target_node_id": "event_0", "parameter": null, "timestamp": 0},
-  "summary": "Removing decision event_0 would moderately change the outcome. Result: Mission delayed by ~1 events"
+  "summary": "1 recorded event(s) are downstream of event_0 in the causal graph. The alternative outcome was not simulated."
 }
 ```
+
+The operation follows the causal graph. It does not re-run the mission, so
+`alternative_outcome`, `outcome_change_magnitude` and `confidence` are always
+`null`.
 
 ## `phase18.fleet_learning`
 

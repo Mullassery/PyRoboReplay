@@ -50,7 +50,7 @@ pub enum Commands {
         stats_dashboard: bool,
     },
 
-    /// Compare two missions side-by-side
+    /// Compare the event and failure totals of two missions
     Compare {
         /// First bag file
         #[arg(value_name = "BAG_FILE_1")]
@@ -59,6 +59,10 @@ pub enum Commands {
         /// Second bag file
         #[arg(value_name = "BAG_FILE_2")]
         bag_file_2: String,
+
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// Analyze a mission for statistics and anomalies

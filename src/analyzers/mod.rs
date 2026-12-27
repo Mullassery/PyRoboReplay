@@ -187,6 +187,158 @@ pub struct MissionAnalysisData {
     pub message_timestamps: Vec<MessageTimestamp>,
 }
 
+impl MissionAnalysisData {
+    /// Collect what a decoded mission can supply to the detectors.
+    ///
+    /// Inputs a bag does not provide (commands, joint states, currents,
+    /// temperatures, detections, image quality) stay empty;
+    /// [`checks_not_run`](Self::checks_not_run) names the checks that need them.
+    pub fn from_mission(mission: &crate::core::event::MissionRecord) -> Self {
+        use crate::core::event::MissionEvent;
+
+        let start = mission.events.iter().map(|e| e.timestamp()).min();
+        let end = mission.events.iter().map(|e| e.timestamp()).max();
+        let seconds = |t: chrono::DateTime<chrono::Utc>| {
+            start.map_or(0.0, |s| (t - s).as_seconds_f64() as f32)
+        };
+
+        let mut data = MissionAnalysisData {
+            mission_id: mission.id.to_string(),
+            duration_sec: end.map_or(0.0, seconds),
+            robot_type: "unknown".to_string(),
+            control_messages: Vec::new(),
+            joint_states: Vec::new(),
+            odometry_messages: Vec::new(),
+            camera_frames: Vec::new(),
+            lidar_scans: Vec::new(),
+            imu_measurements: Vec::new(),
+            encoder_data: Vec::new(),
+            motor_currents: Vec::new(),
+            thermal_readings: Vec::new(),
+            battery_data: Vec::new(),
+            detection_results: Vec::new(),
+            perception_errors: Vec::new(),
+            message_timestamps: Vec::new(),
+        };
+
+        for event in &mission.events {
+            let timestamp = seconds(event.timestamp());
+            if let Some(sensor) = event.sensor_type() {
+                data.message_timestamps.push(MessageTimestamp {
+                    timestamp,
+                    message_type: event.event_type().to_string(),
+                    sensor_id: match event.robot_id() {
+                        Some(robot) => format!("{robot}/{sensor}"),
+                        None => sensor.to_string(),
+                    },
+                });
+            }
+            match event {
+                MissionEvent::OdometryUpdate { data: odom, .. } => {
+                    let q = &odom.pose;
+                    let theta = (2.0 * (q.qw * q.qz + q.qx * q.qy))
+                        .atan2(1.0 - 2.0 * (q.qy * q.qy + q.qz * q.qz));
+                    data.odometry_messages.push(OdometryMessage {
+                        timestamp,
+                        x: q.x as f32,
+                        y: q.y as f32,
+                        theta: theta as f32,
+                        vx: odom.twist_linear[0] as f32,
+                        vy: odom.twist_linear[1] as f32,
+                        vtheta: odom.twist_angular[2] as f32,
+                    });
+                }
+                MissionEvent::CameraFrame { data: frame, .. } => {
+                    data.camera_frames.push(CameraFrame {
+                        timestamp,
+                        camera_id: frame.sensor_id.clone(),
+                        width: frame.width,
+                        height: frame.height,
+                        frame_index: data.camera_frames.len(),
+                        quality_sharpness: None,
+                        quality_entropy: None,
+                    });
+                }
+                MissionEvent::LidarScan { data: scan, .. } => {
+                    data.lidar_scans.push(LidarScan {
+                        timestamp,
+                        point_count: scan.ranges.len(),
+                    });
+                }
+                MissionEvent::IMUData { data: imu, .. } => {
+                    data.imu_measurements.push(IMUMeasurement {
+                        timestamp,
+                        accel_x: imu.linear_acceleration[0] as f32,
+                        accel_y: imu.linear_acceleration[1] as f32,
+                        accel_z: imu.linear_acceleration[2] as f32,
+                        gyro_x: imu.angular_velocity[0] as f32,
+                        gyro_y: imu.angular_velocity[1] as f32,
+                        gyro_z: imu.angular_velocity[2] as f32,
+                    });
+                }
+                _ => {}
+            }
+        }
+        data
+    }
+
+    /// Checks that had no input, each with the data it needs.
+    ///
+    /// An empty findings list means nothing for these.
+    pub fn checks_not_run(&self) -> Vec<(&'static str, &'static str)> {
+        let no_image_quality = self
+            .camera_frames
+            .iter()
+            .all(|f| f.quality_sharpness.is_none() && f.quality_entropy.is_none());
+        [
+            (
+                self.control_messages.is_empty() || self.joint_states.is_empty(),
+                "actuator response and oscillation",
+                "commands and joint states",
+            ),
+            (
+                self.encoder_data.is_empty() || self.odometry_messages.is_empty(),
+                "wheel slip",
+                "wheel encoders and odometry",
+            ),
+            (
+                self.motor_currents.is_empty() || self.thermal_readings.is_empty(),
+                "motor efficiency",
+                "motor currents and temperatures",
+            ),
+            (
+                self.thermal_readings.is_empty(),
+                "thermal drift",
+                "temperatures",
+            ),
+            (
+                no_image_quality,
+                "lens contamination and lighting",
+                "image quality measurements",
+            ),
+            (
+                self.detection_results.is_empty(),
+                "detection robustness",
+                "object detections",
+            ),
+            (
+                self.control_messages.is_empty(),
+                "control loop stalls",
+                "commands",
+            ),
+            (
+                self.message_timestamps.is_empty(),
+                "message timing",
+                "sensor messages",
+            ),
+        ]
+        .into_iter()
+        .filter(|(missing, _, _)| *missing)
+        .map(|(_, check, needs)| (check, needs))
+        .collect()
+    }
+}
+
 /// Control message (actuator command)
 #[derive(Debug, Clone)]
 pub struct ControlMessage {

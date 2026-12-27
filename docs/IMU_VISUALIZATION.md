@@ -2,7 +2,7 @@
 
 ## Overview
 
-PyRoboReplay provides terminal-based ASCII visualization of Inertial Measurement Unit (IMU) data—accelerometer, gyroscope, and magnetometer—rendered as real-time graphs during mission replay.
+PyRoboReplay provides terminal-based ASCII visualization of Inertial Measurement Unit (IMU) data—accelerometer, gyroscope, and magnetometer—through the Rust API. **It is not connected to `pyroboreplay replay`**, which lists IMU events without a graph.
 
 The visualization shows:
 - **Accelerometer** (3-axis): Movement and impacts (m/s²)
@@ -13,16 +13,6 @@ The visualization shows:
 - **Statistics**: Mean, peak, and drift for each axis
 
 ## Quick Start
-
-### During Mission Replay
-
-```bash
-# Start replay
-$ pyroboreplay replay warehouse_mission.bag
-
-# Navigate to an IMUData event (press arrow keys)
-# When you select an IMU event, the graph appears automatically
-```
 
 ### Programmatic Usage (Rust)
 

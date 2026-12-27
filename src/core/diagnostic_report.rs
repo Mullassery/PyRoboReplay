@@ -1,3 +1,4 @@
+use crate::core::root_cause::RootCauseAnalysis;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -14,11 +15,12 @@ pub struct ExecutiveSummary {
     pub summary: String,
     /// Severity (critical, high, medium, low)
     pub severity: String,
-    /// Diagnostic confidence (0.0-1.0)
-    pub diagnostic_confidence: f32,
-    /// Recommended action priority
-    pub recommended_priority: String,
+    /// Diagnostic confidence (0.0-1.0), or `None` when no analysis supplied one
+    pub diagnostic_confidence: Option<f32>,
 }
+
+/// Text used for a section nobody supplied an analysis for.
+const NOT_ANALYSED: &str = "Not analysed.";
 
 /// Detailed diagnostic report section
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,8 +29,8 @@ pub struct DiagnosticSection {
     pub title: String,
     /// Section content (markdown format)
     pub content: String,
-    /// Confidence in this analysis (0.0-1.0)
-    pub confidence: f32,
+    /// Confidence in this analysis (0.0-1.0), or `None` when it was not measured
+    pub confidence: Option<f32>,
     /// Data points supporting this section
     pub evidence: Vec<String>,
 }
@@ -46,10 +48,6 @@ pub struct DiagnosticReport {
     pub counterfactual_section: DiagnosticSection,
     /// Recommendations section
     pub recommendations_section: DiagnosticSection,
-    /// Implementation roadmap
-    pub roadmap: String,
-    /// Appendix with detailed metrics
-    pub appendix: String,
     /// Report format version
     pub version: String,
 }
@@ -67,17 +65,18 @@ pub enum ReportFormat {
     Html,
 }
 
-/// Diagnostic report generator
+/// Diagnostic report generator.
+///
+/// The report contains only what the caller supplies. A section without an
+/// analysis says so, and a confidence nobody measured is reported as absent.
 pub struct DiagnosticReportGenerator {
-    /// Mission ID
     mission_id: String,
-    /// Failure type
     failure_type: String,
-    /// Root cause analysis results
     root_cause: String,
-    /// Counterfactual findings
+    root_cause_confidence: Option<f32>,
+    root_cause_evidence: Vec<String>,
+    impact: String,
     counterfactual: String,
-    /// Recommendations
     recommendations: String,
 }
 
@@ -88,14 +87,37 @@ impl DiagnosticReportGenerator {
             mission_id: mission_id.to_string(),
             failure_type: failure_type.to_string(),
             root_cause: String::new(),
+            root_cause_confidence: None,
+            root_cause_evidence: Vec::new(),
+            impact: String::new(),
             counterfactual: String::new(),
             recommendations: String::new(),
         }
     }
 
-    /// Set root cause analysis section
+    /// Set root cause analysis section from text
     pub fn with_root_cause(mut self, analysis: &str) -> Self {
         self.root_cause = analysis.to_string();
+        self
+    }
+
+    /// Set the root cause section, its confidence and its evidence from an analysis
+    pub fn with_root_cause_analysis(mut self, analysis: &RootCauseAnalysis) -> Self {
+        if let Some(cause) = &analysis.most_likely_cause {
+            self.root_cause = cause.explanation.clone();
+            self.root_cause_confidence = Some(analysis.diagnostic_confidence);
+            self.root_cause_evidence = cause
+                .causal_chain
+                .iter()
+                .map(|idx| format!("event_{idx}"))
+                .collect();
+        }
+        self
+    }
+
+    /// Set impact analysis section
+    pub fn with_impact(mut self, analysis: &str) -> Self {
+        self.impact = analysis.to_string();
         self
     }
 
@@ -113,72 +135,24 @@ impl DiagnosticReportGenerator {
 
     /// Generate full diagnostic report
     pub fn generate(&self) -> DiagnosticReport {
-        let executive_summary = ExecutiveSummary {
-            mission_id: self.mission_id.clone(),
-            generated_at: Utc::now(),
-            failure_type: self.failure_type.clone(),
-            summary: format!("Mission failed due to {}", self.failure_type),
-            severity: self._assess_severity(&self.failure_type),
-            diagnostic_confidence: 0.85,
-            recommended_priority: "high".to_string(),
-        };
-
-        let root_cause_section = DiagnosticSection {
-            title: "Root Cause Analysis".to_string(),
-            content: self.root_cause.clone(),
-            confidence: 0.88,
-            evidence: vec![
-                "Causal chain identified from initial event to failure".to_string(),
-                "Multiple hypothesis ranked by confidence".to_string(),
-                "Critical causal links identified".to_string(),
-            ],
-        };
-
-        let impact_section = DiagnosticSection {
-            title: "Impact Analysis".to_string(),
-            content: self._generate_impact_analysis(),
-            confidence: 0.82,
-            evidence: vec![
-                "Cascade size: 4-6 downstream events".to_string(),
-                "Alternative paths identified".to_string(),
-                "Failure inevitable without intervention".to_string(),
-            ],
-        };
-
-        let counterfactual_section = DiagnosticSection {
-            title: "Counterfactual Analysis".to_string(),
-            content: self.counterfactual.clone(),
-            confidence: 0.80,
-            evidence: vec![
-                "Critical link scenarios simulated".to_string(),
-                "Optimal interventions identified".to_string(),
-                "Outcome predictions generated".to_string(),
-            ],
-        };
-
-        let recommendations_section = DiagnosticSection {
-            title: "Recommendations".to_string(),
-            content: self.recommendations.clone(),
-            confidence: 0.85,
-            evidence: vec![
-                "Ranked by ROI (impact/effort)".to_string(),
-                "Quick wins vs strategic improvements".to_string(),
-                "Implementation roadmap provided".to_string(),
-            ],
-        };
-
-        let roadmap = self._generate_roadmap();
-        let appendix = self._generate_appendix();
+        let mut root_cause_section = section("Root Cause Analysis", &self.root_cause);
+        root_cause_section.confidence = self.root_cause_confidence;
+        root_cause_section.evidence = self.root_cause_evidence.clone();
 
         DiagnosticReport {
-            executive_summary,
+            executive_summary: ExecutiveSummary {
+                mission_id: self.mission_id.clone(),
+                generated_at: Utc::now(),
+                failure_type: self.failure_type.clone(),
+                summary: format!("Failure type: {}", self.failure_type),
+                severity: assess_severity(&self.failure_type).to_string(),
+                diagnostic_confidence: self.root_cause_confidence,
+            },
             root_cause_section,
-            impact_section,
-            counterfactual_section,
-            recommendations_section,
-            roadmap,
-            appendix,
-            version: "1.0".to_string(),
+            impact_section: section("Impact Analysis", &self.impact),
+            counterfactual_section: section("Counterfactual Analysis", &self.counterfactual),
+            recommendations_section: section("Recommendations", &self.recommendations),
+            version: "2.0".to_string(),
         }
     }
 
@@ -187,194 +161,158 @@ impl DiagnosticReportGenerator {
         let report = self.generate();
 
         match format {
-            ReportFormat::Markdown => self._format_markdown(&report),
-            ReportFormat::Json => self._format_json(&report),
-            ReportFormat::PlainText => self._format_plain_text(&report),
-            ReportFormat::Html => self._format_html(&report),
+            ReportFormat::Markdown => format_markdown(&report),
+            ReportFormat::Json => {
+                serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+            }
+            ReportFormat::PlainText => format_plain_text(&report),
+            ReportFormat::Html => format_html(&report),
         }
     }
+}
 
-    fn _assess_severity(&self, failure_type: &str) -> String {
-        match failure_type {
-            "collision" => "critical".to_string(),
-            "navigation_deadlock" => "high".to_string(),
-            "battery_drain" => "high".to_string(),
-            "communication_failure" => "high".to_string(),
-            "coverage_gap" => "medium".to_string(),
-            _ => "medium".to_string(),
+impl DiagnosticReport {
+    fn sections(&self) -> [&DiagnosticSection; 4] {
+        [
+            &self.root_cause_section,
+            &self.impact_section,
+            &self.counterfactual_section,
+            &self.recommendations_section,
+        ]
+    }
+}
+
+fn section(title: &str, content: &str) -> DiagnosticSection {
+    DiagnosticSection {
+        title: title.to_string(),
+        content: if content.is_empty() {
+            NOT_ANALYSED.to_string()
+        } else {
+            content.to_string()
+        },
+        confidence: None,
+        evidence: Vec::new(),
+    }
+}
+
+/// Severity by failure type; a type without a rule is "unrated".
+fn assess_severity(failure_type: &str) -> &'static str {
+    match failure_type {
+        "collision" => "critical",
+        "navigation_deadlock" | "battery_drain" | "communication_failure" => "high",
+        "coverage_gap" => "medium",
+        _ => "unrated",
+    }
+}
+
+fn confidence_text(confidence: Option<f32>) -> String {
+    match confidence {
+        Some(value) => format!("{:.0}%", value * 100.0),
+        None => "not measured".to_string(),
+    }
+}
+
+fn format_markdown(report: &DiagnosticReport) -> String {
+    let summary = &report.executive_summary;
+    let mut text = format!(
+        "# Diagnostic Report: {}\n\n## Executive Summary\n\
+        - **Mission ID**: {}\n\
+        - **Generated**: {}\n\
+        - **Severity**: {}\n\
+        - **Diagnostic Confidence**: {}\n",
+        summary.summary,
+        summary.mission_id,
+        summary.generated_at,
+        summary.severity,
+        confidence_text(summary.diagnostic_confidence),
+    );
+    for section in report.sections() {
+        text.push_str(&format!("\n## {}\n{}\n", section.title, section.content));
+        if let Some(confidence) = section.confidence {
+            text.push_str(&format!(
+                "**Confidence**: {}\n",
+                confidence_text(Some(confidence))
+            ));
+        }
+        if !section.evidence.is_empty() {
+            text.push_str(&format!("**Evidence**: {}\n", section.evidence.join(", ")));
         }
     }
+    text
+}
 
-    fn _generate_impact_analysis(&self) -> String {
-        format!(
-            "## Impact Analysis\n\n\
-            The {} failure resulted in cascade effects across multiple downstream events.\n\n\
-            Key impacts:\n\
-            - Robot unable to complete mission objectives\n\
-            - Exploration coverage incomplete\n\
-            - Alternative paths not available\n\
-            - Failure was inevitable without intervention",
-            self.failure_type
-        )
-    }
-
-    fn _generate_roadmap(&self) -> String {
-        "## Implementation Roadmap\n\n\
-        ### Phase 1: Immediate (Week 1)\n\
-        - Deploy quick-win fixes (high impact, low effort)\n\
-        - Estimated effort: 10-20 engineering hours\n\n\
-        ### Phase 2: Medium-term (Weeks 2-4)\n\
-        - Implement strategic improvements\n\
-        - Estimated effort: 40-60 engineering hours\n\n\
-        ### Phase 3: Validation (Week 5+)\n\
-        - Test fixes on similar missions\n\
-        - Monitor for regressions\n\
-        - Gather metrics on improvement"
-            .to_string()
-    }
-
-    fn _generate_appendix(&self) -> String {
-        "## Appendix: Detailed Metrics\n\n\
-        ### Diagnostic Confidence Scores\n\
-        - Root cause analysis: 88%\n\
-        - Counterfactual reasoning: 80%\n\
-        - Recommendations: 85%\n\n\
-        ### Cascade Analysis\n\
-        - Events in causal chain: 5\n\
-        - Alternative paths: 1\n\
-        - Failure preventable: Yes\n\n\
-        ### Recommendation Summary\n\
-        - Quick wins: 2-3\n\
-        - Strategic improvements: 2-3\n\
-        - Average ROI: 1.8-2.1"
-            .to_string()
-    }
-
-    fn _format_markdown(&self, report: &DiagnosticReport) -> String {
-        format!(
-            "# Diagnostic Report: {}\n\
-            \n## Executive Summary\n\
-            - **Mission ID**: {}\n\
-            - **Generated**: {}\n\
-            - **Failure Type**: {}\n\
-            - **Severity**: {}\n\
-            - **Diagnostic Confidence**: {:.0}%\n\
-            \n## {}\n\
-            {}\n\
-            **Confidence**: {:.0}%\n\
-            \n## {}\n\
-            {}\n\
-            **Confidence**: {:.0}%\n\
-            \n## {}\n\
-            {}\n\
-            **Confidence**: {:.0}%\n\
-            \n## {}\n\
-            {}\n\
-            **Confidence**: {:.0}%\n\
-            \n{}\n\
-            \n{}\n",
-            report.executive_summary.summary,
-            report.executive_summary.mission_id,
-            report.executive_summary.generated_at,
-            report.executive_summary.failure_type,
-            report.executive_summary.severity,
-            report.executive_summary.diagnostic_confidence * 100.0,
-            report.root_cause_section.title,
-            report.root_cause_section.content,
-            report.root_cause_section.confidence * 100.0,
-            report.impact_section.title,
-            report.impact_section.content,
-            report.impact_section.confidence * 100.0,
-            report.counterfactual_section.title,
-            report.counterfactual_section.content,
-            report.counterfactual_section.confidence * 100.0,
-            report.recommendations_section.title,
-            report.recommendations_section.content,
-            report.recommendations_section.confidence * 100.0,
-            report.roadmap,
-            report.appendix
-        )
-    }
-
-    fn _format_json(&self, report: &DiagnosticReport) -> String {
-        match serde_json::to_string_pretty(report) {
-            Ok(json) => json,
-            Err(_) => "{}".to_string(),
+fn format_plain_text(report: &DiagnosticReport) -> String {
+    let summary = &report.executive_summary;
+    let rule = "=".repeat(80);
+    let mut text = format!(
+        "DIAGNOSTIC REPORT: {}\n\n{rule}\nEXECUTIVE SUMMARY\n{rule}\n\
+        Mission ID: {}\nSeverity: {}\nDiagnostic Confidence: {}\n",
+        summary.summary,
+        summary.mission_id,
+        summary.severity,
+        confidence_text(summary.diagnostic_confidence),
+    );
+    for section in report.sections() {
+        text.push_str(&format!(
+            "\n{rule}\n{}\n{rule}\n{}\n",
+            section.title.to_uppercase(),
+            section.content
+        ));
+        if let Some(confidence) = section.confidence {
+            text.push_str(&format!(
+                "Confidence: {}\n",
+                confidence_text(Some(confidence))
+            ));
+        }
+        if !section.evidence.is_empty() {
+            text.push_str(&format!("Evidence: {}\n", section.evidence.join(", ")));
         }
     }
+    text
+}
 
-    fn _format_plain_text(&self, report: &DiagnosticReport) -> String {
-        format!(
-            "DIAGNOSTIC REPORT: {}\n\
-            \n================================================================================\n\
-            EXECUTIVE SUMMARY\n\
-            ================================================================================\n\
-            Mission ID: {}\n\
-            Failure Type: {}\n\
-            Severity: {}\n\
-            Diagnostic Confidence: {:.0}%\n\
-            \n================================================================================\n\
-            ROOT CAUSE ANALYSIS\n\
-            ================================================================================\n\
-            {}\n\
-            Confidence: {:.0}%\n\
-            \n================================================================================\n\
-            RECOMMENDATIONS\n\
-            ================================================================================\n\
-            {}\n\
-            \n{}",
-            report.executive_summary.summary,
-            report.executive_summary.mission_id,
-            report.executive_summary.failure_type,
-            report.executive_summary.severity,
-            report.executive_summary.diagnostic_confidence * 100.0,
-            report.root_cause_section.content,
-            report.root_cause_section.confidence * 100.0,
-            report.recommendations_section.content,
-            report.roadmap
-        )
-    }
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
 
-    fn _format_html(&self, report: &DiagnosticReport) -> String {
-        format!(
-            "<!DOCTYPE html>\n\
-            <html>\n\
-            <head><title>Diagnostic Report</title>\n\
-            <style>body {{ font-family: Arial; margin: 20px; }}</style>\n\
-            </head>\n\
-            <body>\n\
-            <h1>Diagnostic Report: {}</h1>\n\
-            <div class=\"summary\">\n\
-            <h2>Executive Summary</h2>\n\
-            <p><strong>Mission ID:</strong> {}</p>\n\
-            <p><strong>Failure Type:</strong> {}</p>\n\
-            <p><strong>Severity:</strong> <span class=\"{}\">{}</span></p>\n\
-            <p><strong>Diagnostic Confidence:</strong> {:.0}%</p>\n\
-            </div>\n\
-            <div class=\"section\">\n\
-            <h2>{}</h2>\n\
-            <p>{}</p>\n\
-            <p><em>Confidence: {:.0}%</em></p>\n\
-            </div>\n\
-            <div class=\"section\">\n\
-            <h2>{}</h2>\n\
-            <p>{}</p>\n\
-            </div>\n\
-            </body>\n\
-            </html>",
-            report.executive_summary.summary,
-            report.executive_summary.mission_id,
-            report.executive_summary.failure_type,
-            report.executive_summary.severity.to_lowercase(),
-            report.executive_summary.severity,
-            report.executive_summary.diagnostic_confidence * 100.0,
-            report.root_cause_section.title,
-            report.root_cause_section.content,
-            report.root_cause_section.confidence * 100.0,
-            report.recommendations_section.title,
-            report.recommendations_section.content
-        )
+fn format_html(report: &DiagnosticReport) -> String {
+    let summary = &report.executive_summary;
+    let mut html = format!(
+        "<!DOCTYPE html>\n<html>\n<head><title>Diagnostic Report</title>\n\
+        <style>body {{ font-family: Arial; margin: 20px; }}</style>\n</head>\n<body>\n\
+        <h1>Diagnostic Report: {}</h1>\n<h2>Executive Summary</h2>\n\
+        <p><strong>Mission ID:</strong> {}</p>\n\
+        <p><strong>Severity:</strong> {}</p>\n\
+        <p><strong>Diagnostic Confidence:</strong> {}</p>\n",
+        escape_html(&summary.summary),
+        escape_html(&summary.mission_id),
+        summary.severity,
+        confidence_text(summary.diagnostic_confidence),
+    );
+    for section in report.sections() {
+        html.push_str(&format!(
+            "<h2>{}</h2>\n<p>{}</p>\n",
+            section.title,
+            escape_html(&section.content)
+        ));
+        if let Some(confidence) = section.confidence {
+            html.push_str(&format!(
+                "<p><em>Confidence: {}</em></p>\n",
+                confidence_text(Some(confidence))
+            ));
+        }
+        if !section.evidence.is_empty() {
+            html.push_str(&format!(
+                "<p>Evidence: {}</p>\n",
+                escape_html(&section.evidence.join(", "))
+            ));
+        }
     }
+    html.push_str("</body>\n</html>");
+    html
 }
 
 #[cfg(test)]
@@ -447,5 +385,34 @@ mod tests {
         let txt = gen.generate_formatted(ReportFormat::PlainText);
         assert!(txt.contains("DIAGNOSTIC REPORT"));
         assert!(txt.contains("mission_001"));
+    }
+
+    #[test]
+    fn report_states_only_what_it_was_given() {
+        let gen = DiagnosticReportGenerator::new("m1", "something_new");
+        let report = gen.generate();
+        assert_eq!(report.executive_summary.severity, "unrated");
+        assert_eq!(report.executive_summary.diagnostic_confidence, None);
+        for section in report.sections() {
+            assert_eq!(section.content, NOT_ANALYSED);
+            assert_eq!(section.confidence, None);
+            assert!(section.evidence.is_empty());
+        }
+        for format in [
+            ReportFormat::Markdown,
+            ReportFormat::PlainText,
+            ReportFormat::Html,
+        ] {
+            let text = gen.generate_formatted(format);
+            assert!(!text.contains('%'), "no percentage was supplied: {text}");
+        }
+    }
+
+    #[test]
+    fn html_escapes_supplied_text() {
+        let html = DiagnosticReportGenerator::new("m1", "collision")
+            .with_root_cause("<script>x</script>")
+            .generate_formatted(ReportFormat::Html);
+        assert!(!html.contains("<script>"));
     }
 }

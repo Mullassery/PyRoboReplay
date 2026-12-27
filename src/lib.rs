@@ -165,7 +165,7 @@ impl Mission {
     /// - near_collision: LiDAR obstacle too close
     /// - localization_loss: Odometry covariance spike
     /// - navigation_deadlock: Oscillating path with no progress
-    /// - perception_failure: Low detection confidence
+    /// - perception_failure: Low detection confidence (needs recorded detections)
     /// - communication_loss: Message dropout
     /// - sensor_dropout: Sensor stopped reporting
     /// - oscillation: Back-and-forth movement pattern
@@ -238,7 +238,7 @@ impl Mission {
             Some(a) => a,
             None => {
                 return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                    "Could not analyze failure at this timestamp",
+                    "No root cause found: no recorded event in the 2 s before this time matches a known cause",
                 ))
             }
         };
@@ -331,12 +331,14 @@ impl Mission {
 
     /// Export failures as GeoJSON
     ///
-    /// Returns JSON string with all failures as Point features
+    /// Returns a JSON string with one feature per failure. A mission records no
+    /// longitude or latitude, so `geometry` is null; the robot's position in its
+    /// own frame is in the `local_x_m` and `local_y_m` properties when known.
     pub fn export_geojson(&self) -> PyResult<String> {
         let detector = AnomalyDetector::new(self.inner.events.clone());
         let failures = detector.detect_all();
 
-        let geojson = GeospatialExporter::failures_to_geojson(&failures);
+        let geojson = GeospatialExporter::failures_to_geojson(&failures, &self.inner.events);
         serde_json::to_string(&geojson)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))
     }
@@ -348,24 +350,21 @@ impl Mission {
         let detector = AnomalyDetector::new(self.inner.events.clone());
         let failures = detector.detect_all();
 
-        Ok(GeospatialExporter::to_kml(&failures))
+        Ok(GeospatialExporter::to_kml(&failures, &self.inner.events))
     }
 
-    /// Get GeoTIFF metadata for coverage analysis
-    ///
-    /// Returns metadata string describing raster format
+    /// Not implemented: no coverage raster is computed from a mission.
     pub fn export_geotiff_metadata(&self) -> PyResult<String> {
-        let raster = GeospatialExporter::create_coverage_raster(100, 100, 0.1, 0.0, 0.0);
-        Ok(GeospatialExporter::to_geotiff_metadata(&raster))
+        Err(PyErr::new::<pyo3::exceptions::PyNotImplementedError, _>(
+            "GeoTIFF export is not implemented: no coverage raster is computed from a mission",
+        ))
     }
 
-    /// Get GeoPackage metadata
-    ///
-    /// Returns metadata string describing GeoPackage format
+    /// Not implemented: no GeoPackage is written.
     pub fn export_geopackage_metadata(&self) -> PyResult<String> {
-        let detector = AnomalyDetector::new(self.inner.events.clone());
-        let failures = detector.detect_all();
-        Ok(GeospatialExporter::to_geopackage_metadata(failures.len()))
+        Err(PyErr::new::<pyo3::exceptions::PyNotImplementedError, _>(
+            "GeoPackage export is not implemented; use export_geojson()",
+        ))
     }
 }
 
@@ -469,7 +468,9 @@ impl Failure {
         self.timestamp
     }
 
-    /// Get confidence score (0.0-1.0)
+    /// Get how far the measurement is past the detector's threshold
+    ///
+    /// 0.0 is at the threshold and 1.0 is far beyond it. Not a probability.
     pub fn get_confidence(&self) -> f32 {
         self.confidence
     }
