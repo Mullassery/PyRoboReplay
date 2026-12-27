@@ -113,7 +113,7 @@ PyRoboReplay ingests recorded robot missions (ROS 2 bags) into a unified timelin
 - **Not a real-time monitoring or fleet dashboard.** It works on recorded missions, not live streams. The `streaming` modules are internal building blocks, not a supported live fleet product.
 - **Not an MCAP importer yet.** MCAP export is supported; the Phase 14 MCAP adapter exists but is not wired into `Mission.from_ros_bag()`. ROS 2 SQLite `.db3` / `.bag` is the supported ingest today.
 - **Phases 16-20 are not typed Python APIs.** Six implemented Rust operations are reachable through the JSON-only `ops()` / `run_op()` bridge ([Advanced operations](docs/ADVANCED_OPS.md)); the rest of those modules, including decision reconstruction, clustering, scenario analysis, and rule extraction, remain Rust-library-only.
-- **Phase 12 does not run DINO/SAM models.** It ingests detections produced by an external open-vocabulary run and performs gap analysis; the in-crate `run_dino_detection` method remains a deterministic test stub.
+- **Phase 12 does not run DINO/SAM models.** It ingests detections produced by an external open-vocabulary run and performs gap analysis.
 - **Alpamayo / AlpaSim are not executed here.** The adapters consume offline artifacts; model weights, licensing, and GPU requirements stay upstream.
 - **PyTerrainMap interop is file-based, not a runtime dependency.** PyRoboReplay reads the documented `pyterrainmap-gridmap` v1 JSON export; there is still no Cargo/pip dependency, H3 store integration, or ROS bridge. `src/core/pyterrain_bridge.rs` remains self-contained terrain-modeling logic.
 - **Not published to crates.io** — build the Rust crate from source if you need it directly.
