@@ -4,15 +4,16 @@
 //! segment), and a non-zero `std_msgs/Header.stamp` must be used as the
 //! event timestamp instead of the rosbag storage timestamp.
 
-use pyroboreplay::adapters::ros2::{derive_robot_id, Ros2Adapter};
+use pyroboreplay::adapters::ros2::derive_robot_id;
 use pyroboreplay::adapters::ros2::{header_stamp_or_bag, DEFAULT_ROBOT_ID};
-use pyroboreplay::adapters::MissionAdapter;
-use pyroboreplay::core::event::MissionEvent;
 
 #[test]
 fn robot_id_from_topic_namespace() {
     assert_eq!(derive_robot_id("/robot2/scan"), "robot2");
-    assert_eq!(derive_robot_id("/alphabot_1/camera/image_raw"), "alphabot_1");
+    assert_eq!(
+        derive_robot_id("/alphabot_1/camera/image_raw"),
+        "alphabot_1"
+    );
     assert_eq!(derive_robot_id("robot3/odom"), "robot3");
     // Topics without a leading namespace segment keep the documented default.
     assert_eq!(derive_robot_id("/scan"), DEFAULT_ROBOT_ID);
