@@ -34,7 +34,7 @@ pub fn header_stamp_or_bag(
 ) -> DateTime<Utc> {
     match header {
         Some((sec, nsec)) if sec > 0 => {
-            DateTime::<Utc>::from_timestamp(sec as i64, nsec as u32).unwrap_or(bag_timestamp)
+            DateTime::<Utc>::from_timestamp(sec as i64, nsec).unwrap_or(bag_timestamp)
         }
         _ => bag_timestamp,
     }
