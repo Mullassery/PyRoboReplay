@@ -14,6 +14,12 @@ dated section when released.
 
 ## [Unreleased]
 
+### Removed
+- Removed 13 MCP tool handlers that returned invented results, and the config that
+  listed them as enabled. They were never in the published package.
+- `run_dino_detection` and `run_sam_segmentation`, which return fixed detections, are
+  now compiled only for tests.
+
 ## [2.14.0] - 2026-12-07
 
 ### Added (robotics ecosystem)

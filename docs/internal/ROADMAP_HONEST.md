@@ -45,25 +45,10 @@ the Phase 11 and CLI-exposure caveats there).
   `list` (`src/cli/`) — and a **working Python API** exposing `Mission`, `Event`,
   `Failure`, `Hypothesis`, `RootCauseAnalysis`, `Action`, `FleetStatistics`,
   `GeoHotspot` (`src/pyroboreplay/__init__.py`).
-- **MCP tool schema definitions exist as source code but are not shipped or
-  importable** (re-verified this pass, corrects the previous "unverified
-  scaffolding" note below — it's worse than unverified, it's dead): `pyroboreplay/_mcp_tools.py` and
-  `pyroboreplay/_mcp_connector.py` define 13 tool schemas (`load_replay`,
-  `analyze_trajectory`, `detect_anomalies`, `build_causality_graph`,
-  `reconstruct_decisions`, `analyze_sensor_reliability`, `compare_replays`,
-  `extract_failure_root_cause`, `simulate_counterfactual`,
-  `extract_skill_demonstrations`, `visualize_replay`, `export_replay_metadata`,
-  `batch_analyze_replays`), but they live in a top-level `pyroboreplay/`
-  directory that is **a different directory from the one actually packaged**.
-  `pyproject.toml` sets `python-source = "src"`, so maturin only ever packages
-  `src/pyroboreplay/` (which contains only `__init__.py`) into the wheel. The
-  top-level `pyroboreplay/_mcp_tools.py` / `_mcp_connector.py` are never
-  included in `pip install pyroboreplay` and are not importable from an
-  installed package — `from pyroboreplay import _mcp_tools` fails with
-  `ModuleNotFoundError` on a real install. `pyroboreplay.toml`'s `[mcp]`
-  section claims all 13 tools are `enabled = true`, which is misleading: the
-  config exists, the code implementing it is orphaned. See "Technical debt"
-  below.
+- **There is no MCP server.** An unshipped `pyroboreplay/` directory held 13 tool
+  handlers that returned invented results (fixed trajectories, scores and failure
+  causes). It was deleted on 2026-12-27 with the `[mcp]` config that called the tools
+  enabled.
 
 ## What's partially built or scaffolding
 
@@ -100,14 +85,8 @@ analysis phases:
    **Done for 12–15 (2026-10-19).** Six Phase 16–20 operations were exposed
    through the JSON `run_op` bridge on 2026-10-20; typed Python APIs and the
    remaining library types are still open.
-2. **Fix or remove the orphaned MCP module.** Either move `pyroboreplay/_mcp_tools.py`
-   and `_mcp_connector.py` into `src/pyroboreplay/` so they actually ship in the
-   wheel (then verify each of the 13 handlers calls real Rust-core analysis
-   rather than returning a stub), or delete them and the misleading `[mcp]`
-   block in `pyroboreplay.toml` if MCP support isn't actually a near-term
-   priority. Leaving unshippable code and an "enabled = true" config next to
-   each other is actively misleading to a reader who doesn't check maturin's
-   packaging rules.
+2. **Fix or remove the orphaned MCP module.** **Done 2026-12-27:** removed. A real MCP
+   server calling the Rust analysis is still unbuilt.
 3. **Correct or remove the `pyterrain_bridge` naming/doc-comment mismatch**
    (Phase 11) so a future reader doesn't need to re-derive that it's not real
    PyTerrainMap interop.
@@ -158,11 +137,7 @@ a month before this rewrite, and a wrong date is worse than no date.
     the Rust library API were already fine and remain so.
   - Full `cargo test --lib` suite: 843 passed / 0 failed (up from 834, no
     regressions), plus the 7 new real-fixture integration tests above.
-- **MCP integration is dead code, not "scaffolding."** See above — `pyroboreplay/_mcp_tools.py`
-  and `pyroboreplay/_mcp_connector.py` are outside `src/`, so they are never
-  packaged by maturin (`python-source = "src"` in `pyproject.toml`) and are not
-  importable from an installed wheel. `pyroboreplay.toml`'s `[mcp.tools]` block
-  claims all 13 tools are `enabled = true`; none of them are reachable.
+- **MCP integration:** the dead module was removed on 2026-12-27.
 - **`pyroboreplay/scripts/__init__.py.bak`** — an empty, tracked `.bak` file
   with no purpose (removed in this pass).
 - **`docs/RELEASES.md` (now archived) and the old `docs/ROADMAP.md`** contained
