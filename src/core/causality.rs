@@ -3,6 +3,13 @@ use chrono::Duration;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Standard gravity, which a stationary accelerometer reports.
+const STANDARD_GRAVITY: f64 = 9.80665;
+
+/// Acceleration beyond gravity (m/s^2) needed before an IMU reading is treated
+/// as a possible cause of a motion change.
+const IMU_SPIKE_THRESHOLD: f64 = 2.0;
+
 /// Represents a causal relationship between two events
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CausalLink {
@@ -111,7 +118,7 @@ impl CausalGraph {
     /// Trace causal chain backwards (what caused this event recursively)
     pub fn trace_causes(&self, event_idx: usize, max_depth: usize) -> Vec<CausalChain> {
         let mut chains = Vec::new();
-        self._trace_causes_recursive(event_idx, vec![event_idx], max_depth, &mut chains);
+        self._trace_causes_recursive(event_idx, vec![event_idx], 1.0, max_depth, &mut chains);
         chains
     }
 
@@ -119,13 +126,14 @@ impl CausalGraph {
         &self,
         current_idx: usize,
         path: Vec<usize>,
+        confidence: f32,
         max_depth: usize,
         chains: &mut Vec<CausalChain>,
     ) {
         if max_depth == 0 {
             chains.push(CausalChain {
                 event_chain: path,
-                total_confidence: 1.0,
+                total_confidence: confidence,
             });
             return;
         }
@@ -134,7 +142,7 @@ impl CausalGraph {
         if causes.is_empty() {
             chains.push(CausalChain {
                 event_chain: path,
-                total_confidence: 1.0,
+                total_confidence: confidence,
             });
         } else {
             for cause in causes {
@@ -143,6 +151,7 @@ impl CausalGraph {
                 self._trace_causes_recursive(
                     cause.source_event_idx,
                     new_path,
+                    confidence * cause.confidence,
                     max_depth - 1,
                     chains,
                 );
@@ -181,9 +190,10 @@ impl CausalGraph {
                     &cause_link.relationship_type,
                 );
 
+                let confidence = cause_link.confidence * chain.total_confidence;
                 hypotheses.push(CausalHypothesis {
                     chain,
-                    confidence: cause_link.confidence,
+                    confidence,
                     explanation,
                     direct_cause_type: Some(cause_link.relationship_type.clone()),
                     total_time_gap_ms: total_time_gap,
@@ -556,8 +566,16 @@ impl CausalGraphBuilder {
                     + imu_data.linear_acceleration[2].powi(2))
                 .sqrt();
 
-                // Higher confidence if IMU showed significant acceleration
-                let confidence = if accel_magnitude > 2.0 { 0.9 } else { 0.5 };
+                // An accelerometer at rest reads gravity, or zero when the
+                // driver subtracts it. Neither is a spike.
+                let excess = (accel_magnitude - STANDARD_GRAVITY)
+                    .abs()
+                    .min(accel_magnitude);
+                if excess.is_nan() || excess <= IMU_SPIKE_THRESHOLD {
+                    return None;
+                }
+                // Heuristic: 0.5 at the threshold, up to 0.9 for a 1 g excess.
+                let confidence = 0.5 + 0.4 * (excess / STANDARD_GRAVITY).min(1.0) as f32;
 
                 return Some(CausalLink::new(
                     source_idx,
@@ -746,5 +764,68 @@ mod tests {
 
         assert_eq!(hypotheses[0].confidence, 0.9);
         assert_eq!(hypotheses[1].confidence, 0.5);
+    }
+
+    fn imu_then_odometry(accel: [f64; 3]) -> Vec<MissionEvent> {
+        use crate::core::event::{IMUData, Odometry, Pose};
+        let start = chrono::Utc::now();
+        vec![
+            MissionEvent::IMUData {
+                robot_id: "r1".to_string(),
+                timestamp: start,
+                data: IMUData {
+                    frame_id: "imu".to_string(),
+                    linear_acceleration: accel,
+                    angular_velocity: [0.0; 3],
+                    magnetometer: None,
+                    orientation: None,
+                },
+            },
+            MissionEvent::OdometryUpdate {
+                robot_id: "r1".to_string(),
+                timestamp: start + Duration::milliseconds(20),
+                data: Odometry {
+                    frame_id: "odom".to_string(),
+                    child_frame_id: "base_link".to_string(),
+                    pose: Pose {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        qx: 0.0,
+                        qy: 0.0,
+                        qz: 0.0,
+                        qw: 1.0,
+                    },
+                    twist_linear: [0.0; 3],
+                    twist_angular: [0.0; 3],
+                },
+            },
+        ]
+    }
+
+    #[test]
+    fn gravity_alone_is_not_a_cause() {
+        for accel in [[0.0, 0.0, 9.81], [0.1, 0.0, 9.7], [0.0, 0.0, 0.0]] {
+            let graph = CausalGraphBuilder::new(imu_then_odometry(accel)).build();
+            assert!(graph.links().is_empty(), "{accel:?}");
+        }
+    }
+
+    #[test]
+    fn acceleration_beyond_gravity_is_a_candidate_cause() {
+        let graph = CausalGraphBuilder::new(imu_then_odometry([15.0, 0.0, 9.81])).build();
+        assert_eq!(graph.links().len(), 1);
+        let confidence = graph.links()[0].confidence;
+        assert!(confidence > 0.5 && confidence < 0.9, "{confidence}");
+    }
+
+    #[test]
+    fn chain_confidence_is_the_product_of_its_links() {
+        let mut graph = CausalGraph::new();
+        graph.add_link(CausalLink::new(0, 1, "a".to_string(), 0.5, 10));
+        graph.add_link(CausalLink::new(1, 2, "b".to_string(), 0.5, 10));
+        let chains = graph.trace_causes(2, 10);
+        assert_eq!(chains[0].event_chain, vec![0, 1, 2]);
+        assert_eq!(chains[0].total_confidence, 0.25);
     }
 }

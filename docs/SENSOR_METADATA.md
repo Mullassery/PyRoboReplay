@@ -2,7 +2,7 @@
 
 ## Overview
 
-PyRoboReplay displays a real-time sensor metadata panel during mission replay showing:
+The statistics window (`pyroboreplay replay mission.db3 --stats-dashboard`) has a sensor metadata panel. The main replay screen does not show it. The panel shows:
 - **Frame counts** per sensor
 - **Frame rates** (frames per second)
 - **Data quality** indicators
@@ -187,12 +187,8 @@ Lidar:
 ### Viewing the Panel
 
 **Initial display** (automatically shown):
-- Panel appears on first few frames of replay
+- Panel appears when the statistics window opens
 - Shows all detected sensors and current stats
-
-**Toggle panel** (keyboard):
-- Press **`?`** (question mark) to show/hide help panel
-- Panel remains visible during scrubbing and playback
 
 **Update frequency**:
 - Panel updates every 500ms during playback

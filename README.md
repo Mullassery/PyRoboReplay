@@ -60,10 +60,10 @@ PyRoboReplay is **NVIDIA-optional**: replay, causal analysis, CLI, and tests run
 | Area | Status |
 |---|---|
 | ROS 2 SQLite `.db3` / `.bag` mission ingest | **Supported** |
-| Interactive replay + timeline scrubber | **Stable** |
-| Failure detection / root-cause hypotheses | **Stable** |
-| Reality-gap analysis + JSON reports | **Stable** |
-| Mission comparison + topic listing | **Stable** |
+| Interactive replay + timeline scrubber | **Stable** (terminal; recorded timing, 0.25x to 4x) |
+| Failure detection / root-cause hypotheses | **Beta** (few causal rules; often finds no cause) |
+| Reality-gap analysis + JSON reports | **Beta** (from a bag, only message timing is checked) |
+| Mission comparison + sensor listing | **Stable** (comparison is totals only) |
 | Native MCAP export | **Stable** |
 | Rerun `.rrd` export | **Optional** (`[rerun]`) |
 | DINO detection-gap ingest, RGB + thermal fusion | **Available** (Phase 12/13) |
@@ -82,9 +82,9 @@ PyRoboReplay ingests recorded robot missions (ROS 2 bags) into a unified timelin
 
 **Exposed via CLI / Python (verified, tested):**
 - **Mission replay** — interactive timeline scrubber with keyboard controls (`replay`).
-- **Reality-gap analysis** — probabilistic mismatch scoring, severity classification, evidence aggregation, JSON/text output (`analyze --detect-gaps`).
+- **Reality-gap analysis** — checks message timing in a bag and lists the checks it could not run for lack of input, as text, JSON or HTML (`analyze --detect-gaps`).
 - **Failure detection and diagnosis** — `Mission.detect_failures()`, `Mission.analyze_failure()` with hypotheses, confidence, and prioritized actions.
-- **Mission comparison** — side-by-side diff of two bags (`compare`).
+- **Mission comparison** — duration, event and detected-failure totals of two bags, side by side (`compare`, `--json`). It does not align the missions in time.
 - **Topic listing** — inspect available topics in a bag (`list`).
 - **Real ROS 2 CDR decoding** — standard `sensor_msgs` / `nav_msgs` / `geometry_msgs` binary layouts are decoded from real message bytes (`src/adapters/cdr.rs`); pose `confidence` is derived from the real position-covariance trace, so localization-loss detection fires on real data.
 - **Retrospective detection gaps (Phase 12)** — ingest externally generated DINO detections and compare them with the robot's YOLO detections (`forensics --dino`, `analyze_detection_gaps()`).

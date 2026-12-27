@@ -19,6 +19,41 @@ dated section when released.
   listed them as enabled. They were never in the published package.
 - `run_dino_detection` and `run_sam_segmentation`, which return fixed detections, are
   now compiled only for tests.
+- Fixed confidences, evidence, roadmap and metrics in `DiagnosticReport`. It now holds
+  only what the caller supplies, and unmeasured confidences are absent.
+- `export_geotiff_metadata()` and `export_geopackage_metadata()` described files that were
+  never made. They now raise `NotImplementedError`.
+
+- Predicted outcomes, fixed confidences and "best intervention" in
+  `core::counterfactual`. It now reports which recorded causes remain when an event is
+  taken out of the causal graph. `scenario_replace_event` is gone.
+- The keyboard guide and demo listed keys and options that never existed. The guide now
+  lists the real keys.
+
+### Added
+- `?` shows the key list during a replay.
+- `compare` reports the duration, event and failure totals of two bags, with `--json`.
+
+### Changed
+- The `phase17.counterfactual` op returns `null` for `alternative_outcome`,
+  `outcome_change_magnitude` and `confidence`, because nothing is simulated.
+  `affected_events` now includes indirect dependents.
+- GeoJSON and KML exports no longer place every failure at 0,0. GeoJSON `geometry` is
+  `null`, and the robot's local position is given in metres when it is known.
+- Failure confidences are measured, not fixed: they say how far a value is past the
+  detector's threshold.
+- `analyze --detect-gaps` reads the bag's messages and lists the checks that had no input.
+- Logs go to stderr, so `--json` output is valid JSON.
+
+### Fixed
+- Gravity no longer counts as an IMU spike, so healthy motion is not given a root cause.
+- The clock-drift check reported about 1,000,000 ppm for any steady sensor.
+- Replay playback advances, at the chosen speed. The timeline scrolls, and the lidar pane
+  draws the recorded scan instead of a sample pattern.
+- `replay` applies `--start-time`, `--end-time` and `--robot`, also with `--json`.
+- Failure explanations print the measured distances and no longer claim reactions that
+  were not recorded.
+- `perception_failure` could never be detected. It now uses recorded detection confidences.
 
 ## [2.14.0] - 2026-12-07
 

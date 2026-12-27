@@ -55,7 +55,7 @@ const OP_SPECS: &[OpSpec] = &[
     },
     OpSpec {
         name: "phase17.counterfactual",
-        description: "Run a Phase 17 counterfactual query against a causal graph and report the alternative outcome and affected events.",
+        description: "Run a Phase 17 counterfactual query against a causal graph and report the affected downstream events. The alternative outcome is not simulated and is returned as null.",
         schema: counterfactual_schema,
         handler: counterfactual_op,
     },
@@ -607,7 +607,9 @@ mod tests {
 
         assert_eq!(output["affected_events"], json!([1]));
         assert_eq!(output["original_outcome"], "Mission success");
-        assert!(output["outcome_change_magnitude"].as_f64().unwrap() > 0.0);
+        assert!(output["alternative_outcome"].is_null());
+        assert!(output["outcome_change_magnitude"].is_null());
+        assert!(output["confidence"].is_null());
     }
 
     #[test]

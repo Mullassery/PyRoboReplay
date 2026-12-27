@@ -20,7 +20,7 @@ pub struct RootCauseHypothesis {
     pub confidence: f32,
     /// Explanation of the causal sequence
     pub explanation: String,
-    /// Alternative causes that could have led to same outcome
+    /// Types of the other recorded events that were also ranked as causes
     pub alternative_causes: Vec<String>,
     /// Criticality: how essential was this event to failure (0.0-1.0)
     pub criticality: f32,
@@ -135,7 +135,7 @@ impl RootCauseAnalyzer {
 
         Some(RootCauseAnalysis {
             failure_event_idx,
-            failure_event_type: format!("{:?}", failure_event),
+            failure_event_type: failure_event.event_type().to_string(),
             hypotheses,
             most_likely_cause: most_likely,
             diagnostic_confidence,
@@ -240,6 +240,22 @@ impl RootCauseAnalyzer {
 
         // Keep top hypotheses
         hypotheses.truncate(10);
+
+        // Alternatives are the competing causes found in the recording.
+        let roots: Vec<(usize, String)> = hypotheses
+            .iter()
+            .map(|h| (h.root_event_idx, h.root_event_type.clone()))
+            .collect();
+        for hypothesis in &mut hypotheses {
+            let mut alternatives: Vec<String> = roots
+                .iter()
+                .filter(|(idx, _)| *idx != hypothesis.root_event_idx)
+                .map(|(_, event_type)| event_type.clone())
+                .collect();
+            alternatives.sort();
+            alternatives.dedup();
+            hypothesis.alternative_causes = alternatives;
+        }
         hypotheses
     }
 
@@ -251,11 +267,12 @@ impl RootCauseAnalyzer {
         confidence: f32,
     ) -> RootCauseHypothesis {
         let root_event = self.events.get(root_idx);
-        let root_type = root_event.map(|e| format!("{:?}", e)).unwrap_or_default();
+        let root_type = root_event
+            .map(|e| e.event_type().to_string())
+            .unwrap_or_default();
 
         let explanation = self._explain_causality(chain);
         let criticality = self._calculate_criticality(chain);
-        let alternatives = self._find_alternatives(root_idx);
 
         RootCauseHypothesis {
             id: format!("root_cause_{}", root_idx),
@@ -265,7 +282,7 @@ impl RootCauseAnalyzer {
             chain_length: chain.len(),
             confidence,
             explanation,
-            alternative_causes: alternatives,
+            alternative_causes: Vec::new(),
             criticality,
         }
     }
@@ -279,7 +296,10 @@ impl RootCauseAnalyzer {
                     MissionEvent::NavigationDecision { .. } => "Navigation Decision".to_string(),
                     MissionEvent::RobotPose { .. } => "Robot Pose Update".to_string(),
                     MissionEvent::OdometryUpdate { .. } => "Odometry Update".to_string(),
-                    _ => format!("{:?}", e),
+                    MissionEvent::IMUData { .. } => "IMU Acceleration".to_string(),
+                    MissionEvent::LidarScan { .. } => "Lidar Scan".to_string(),
+                    MissionEvent::CostmapUpdate { .. } => "Costmap Update".to_string(),
+                    _ => e.event_type().to_string(),
                 })
             })
             .collect();
@@ -301,25 +321,6 @@ impl RootCauseAnalyzer {
             0.6
         } else {
             0.4
-        }
-    }
-
-    fn _find_alternatives(&self, root_idx: usize) -> Vec<String> {
-        // Simplified: return common alternatives
-        match self.events.get(root_idx) {
-            Some(MissionEvent::ObstacleDetected { .. }) => {
-                vec![
-                    "Sensor malfunction".to_string(),
-                    "False positive detection".to_string(),
-                ]
-            }
-            Some(MissionEvent::NavigationDecision { .. }) => {
-                vec![
-                    "Suboptimal path planning".to_string(),
-                    "State estimation error".to_string(),
-                ]
-            }
-            _ => vec!["Environmental change".to_string()],
         }
     }
 
@@ -450,12 +451,5 @@ mod tests {
         let mut analyzer = RootCauseAnalyzer::new(events);
         analyzer.detect_failure_modes();
         // Should not crash
-    }
-
-    #[test]
-    fn test_find_alternatives() {
-        let analyzer = RootCauseAnalyzer::new(vec![]);
-        let alts = analyzer._find_alternatives(999); // Non-existent event
-        assert!(!alts.is_empty());
     }
 }

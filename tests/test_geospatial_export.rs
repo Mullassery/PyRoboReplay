@@ -62,7 +62,7 @@ fn create_test_hotspots() -> Vec<GeoHotspot> {
 #[test]
 fn test_failures_to_geojson() {
     let failures = create_test_failures();
-    let geojson = GeospatialExporter::failures_to_geojson(&failures);
+    let geojson = GeospatialExporter::failures_to_geojson(&failures, &[]);
 
     assert_eq!(geojson.r#type, "FeatureCollection");
     assert_eq!(geojson.features.len(), 3);
@@ -71,7 +71,7 @@ fn test_failures_to_geojson() {
 #[test]
 fn test_geojson_features_have_properties() {
     let failures = create_test_failures();
-    let geojson = GeospatialExporter::failures_to_geojson(&failures);
+    let geojson = GeospatialExporter::failures_to_geojson(&failures, &[]);
 
     for feature in &geojson.features {
         assert_eq!(feature.r#type, "Feature");
@@ -83,12 +83,12 @@ fn test_geojson_features_have_properties() {
 }
 
 #[test]
-fn test_geojson_geometry_is_point() {
+fn test_geojson_has_no_invented_geometry() {
     let failures = create_test_failures();
-    let geojson = GeospatialExporter::failures_to_geojson(&failures);
+    let geojson = GeospatialExporter::failures_to_geojson(&failures, &[]);
 
     for feature in &geojson.features {
-        assert_eq!(feature.geometry.r#type, "Point");
+        assert!(feature.geometry.is_none());
     }
 }
 
@@ -107,7 +107,7 @@ fn test_hotspots_geojson_geometry_is_polygon() {
     let geojson = GeospatialExporter::hotspots_to_geojson(&hotspots);
 
     for feature in &geojson.features {
-        assert_eq!(feature.geometry.r#type, "Polygon");
+        assert_eq!(feature.geometry.as_ref().unwrap().r#type, "Polygon");
     }
 }
 
@@ -196,7 +196,7 @@ fn test_geopackage_includes_layers() {
 #[test]
 fn test_kml_export() {
     let failures = create_test_failures();
-    let kml = GeospatialExporter::to_kml(&failures);
+    let kml = GeospatialExporter::to_kml(&failures, &[]);
 
     assert!(!kml.is_empty());
     assert!(kml.contains("<?xml"));
@@ -206,16 +206,16 @@ fn test_kml_export() {
 #[test]
 fn test_kml_has_placemarks() {
     let failures = create_test_failures();
-    let kml = GeospatialExporter::to_kml(&failures);
+    let kml = GeospatialExporter::to_kml(&failures, &[]);
 
     assert!(kml.contains("Placemark"));
-    assert!(kml.contains("Point"));
+    assert!(!kml.contains("<coordinates>"));
 }
 
 #[test]
 fn test_kml_includes_failure_data() {
     let failures = create_test_failures();
-    let kml = GeospatialExporter::to_kml(&failures);
+    let kml = GeospatialExporter::to_kml(&failures, &[]);
 
     // Should reference failure types
     assert!(kml.contains("near_collision") || kml.contains("Failure"));
@@ -253,7 +253,7 @@ fn test_shapefile_includes_projection() {
 
 #[test]
 fn test_geojson_empty_failures() {
-    let geojson = GeospatialExporter::failures_to_geojson(&[]);
+    let geojson = GeospatialExporter::failures_to_geojson(&[], &[]);
 
     assert_eq!(geojson.r#type, "FeatureCollection");
     assert_eq!(geojson.features.len(), 0);
@@ -261,7 +261,7 @@ fn test_geojson_empty_failures() {
 
 #[test]
 fn test_kml_empty_failures() {
-    let kml = GeospatialExporter::to_kml(&[]);
+    let kml = GeospatialExporter::to_kml(&[], &[]);
 
     assert!(!kml.is_empty());
     assert!(kml.contains("<?xml"));
@@ -273,8 +273,8 @@ fn test_all_export_formats_produce_output() {
     let hotspots = create_test_hotspots();
 
     // All formats should produce non-empty output
-    let geojson = GeospatialExporter::failures_to_geojson(&failures);
-    let kml = GeospatialExporter::to_kml(&failures);
+    let geojson = GeospatialExporter::failures_to_geojson(&failures, &[]);
+    let kml = GeospatialExporter::to_kml(&failures, &[]);
     let hotspot_geojson = GeospatialExporter::hotspots_to_geojson(&hotspots);
     let raster = GeospatialExporter::create_coverage_raster(10, 10, 0.1, 0.0, 0.0);
     let geotiff_meta = GeospatialExporter::to_geotiff_metadata(&raster);

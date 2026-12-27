@@ -1,6 +1,7 @@
 pub mod args;
 pub mod camera_export;
 pub mod causal_viz;
+pub mod compare;
 pub mod consolidated_output;
 pub mod export;
 pub mod gap_analysis;
@@ -14,6 +15,7 @@ pub mod stats_dashboard;
 mod tests_consolidation_integration;
 
 use crate::adapters::{ros2::Ros2Adapter, MissionAdapter};
+use crate::core::event::MissionRecord;
 use args::{Cli, Commands};
 use camera_export::export_camera_to_html;
 use clap::Parser;
@@ -39,7 +41,9 @@ where
     // `try_init` (not `init`) so an in-process second invocation — e.g. the
     // Python entry point called twice — does not panic on a duplicate global
     // tracing subscriber.
+    // Logs go to stderr so that `--json` output on stdout stays valid JSON.
     let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_max_level(tracing::Level::INFO)
         .try_init();
 
@@ -49,9 +53,9 @@ where
         Commands::Replay {
             bag_file,
             sensor,
-            start_time: _,
-            end_time: _,
-            robot: _,
+            start_time,
+            end_time,
+            robot,
             json: output_json,
             export_camera,
             stats_dashboard: launch_dashboard,
@@ -60,9 +64,17 @@ where
 
             // Parse the bag file
             let adapter = Ros2Adapter::new();
-            let mission = adapter.read(&bag_file)?;
+            let mut mission = adapter.read(&bag_file)?;
 
             tracing::info!("Loaded mission with {} events", mission.event_count());
+
+            filter_mission(
+                &mut mission,
+                sensor.as_deref(),
+                robot.as_deref(),
+                start_time.as_deref(),
+                end_time.as_deref(),
+            )?;
 
             // Launch stats dashboard in separate window if requested
             if launch_dashboard {
@@ -95,15 +107,8 @@ where
                 let response = JsonResponse::success(analysis);
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {
-                // Parse sensor filter
-                let sensors = sensor.map(|s| {
-                    s.split(',')
-                        .map(|sensor| sensor.trim().to_string())
-                        .collect()
-                });
-
                 // Run interactive replay
-                let mut replay = ReplayState::new(mission, sensors);
+                let mut replay = ReplayState::new(mission);
                 replay.run()?;
             }
         }
@@ -111,9 +116,20 @@ where
         Commands::Compare {
             bag_file_1,
             bag_file_2,
+            json: output_json,
         } => {
             tracing::info!("Comparing: {} vs {}", bag_file_1, bag_file_2);
-            println!("Multi-mission comparison coming in v0.4");
+            let adapter = Ros2Adapter::new();
+            let comparison = compare::MissionComparison {
+                first: compare::MissionSummary::new(&bag_file_1, &adapter.read(&bag_file_1)?),
+                second: compare::MissionSummary::new(&bag_file_2, &adapter.read(&bag_file_2)?),
+            };
+            if output_json {
+                let response = JsonResponse::success(comparison);
+                println!("{}", serde_json::to_string_pretty(&response)?);
+            } else {
+                print!("{}", comparison.to_text());
+            }
         }
 
         Commands::Analyze {
@@ -135,34 +151,13 @@ where
 
                 tracing::info!("Detecting reality gaps...");
 
-                // Convert mission to analysis data (simplified - normally would populate all fields)
-                let analysis_data = MissionAnalysisData {
-                    mission_id: mission.id.to_string(),
-                    duration_sec: mission
-                        .duration()
-                        .map(|d| d.num_seconds() as f32)
-                        .unwrap_or(0.0),
-                    robot_type: "unknown".to_string(),
-                    control_messages: Vec::new(),
-                    joint_states: Vec::new(),
-                    odometry_messages: Vec::new(),
-                    camera_frames: Vec::new(),
-                    lidar_scans: Vec::new(),
-                    imu_measurements: Vec::new(),
-                    encoder_data: Vec::new(),
-                    motor_currents: Vec::new(),
-                    thermal_readings: Vec::new(),
-                    battery_data: Vec::new(),
-                    detection_results: Vec::new(),
-                    perception_errors: Vec::new(),
-                    message_timestamps: Vec::new(),
-                };
-
+                let analysis_data = MissionAnalysisData::from_mission(&mission);
                 let detector = RealityGapDetector::new();
                 let findings = detector.analyze_mission(&analysis_data);
 
                 // Format output
-                let formatter = GapFormatter::new(detail);
+                let formatter =
+                    GapFormatter::new(detail).with_checks_not_run(analysis_data.checks_not_run());
                 let output_text = match output_format.as_str() {
                     "json" => formatter.format_json(&findings).to_string(),
                     "html" => formatter.format_html(&findings, &mission.id.to_string()),
@@ -440,6 +435,44 @@ where
         }
     }
 
+    Ok(())
+}
+
+/// Keep only the events that match every given filter.
+fn filter_mission(
+    mission: &mut MissionRecord,
+    sensors: Option<&str>,
+    robot: Option<&str>,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    if sensors.is_none() && robot.is_none() && start.is_none() && end.is_none() {
+        return Ok(());
+    }
+    let parse_time = |name: &str, value: Option<&str>| {
+        value
+            .map(|v| {
+                chrono::DateTime::parse_from_rfc3339(v)
+                    .map(|t| t.with_timezone(&chrono::Utc))
+                    .map_err(|e| format!("invalid {name} {v:?} (expected ISO 8601): {e}"))
+            })
+            .transpose()
+    };
+    let start = parse_time("--start-time", start)?;
+    let end = parse_time("--end-time", end)?;
+    let sensors: Option<Vec<&str>> = sensors.map(|s| s.split(',').map(str::trim).collect());
+
+    mission.events.retain(|event| {
+        sensors
+            .as_ref()
+            .is_none_or(|wanted| event.sensor_type().is_some_and(|s| wanted.contains(&s)))
+            && robot.is_none_or(|wanted| event.robot_id() == Some(wanted))
+            && start.is_none_or(|t| event.timestamp() >= t)
+            && end.is_none_or(|t| event.timestamp() <= t)
+    });
+    if mission.events.is_empty() {
+        return Err("no events match the given filters".into());
+    }
     Ok(())
 }
 

@@ -1,4 +1,6 @@
 use crate::core::anomaly_detector::Failure;
+use crate::core::event::MissionEvent;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -23,7 +25,8 @@ pub struct GeoHotspot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeoJsonFeature {
     pub r#type: String,
-    pub geometry: GeoJsonGeometry,
+    /// `None` (JSON `null`) when the feature has no geographic position
+    pub geometry: Option<GeoJsonGeometry>,
     pub properties: HashMap<String, String>,
 }
 
@@ -60,12 +63,68 @@ pub struct CoverageRaster {
     pub data: Vec<Vec<u8>>,
 }
 
+/// Farthest a pose may be from a failure in time and still locate it.
+const MAX_POSE_AGE_SECONDS: f64 = 1.0;
+
+/// Where the robot was, in its own map or odometry frame (metres).
+struct LocalPosition {
+    x: f64,
+    y: f64,
+    frame: String,
+    offset_seconds: f64,
+}
+
+/// Recorded pose nearest to `time`, if one is close enough.
+///
+/// A failure does not name its robot, so a recording with poses from several
+/// robots cannot locate it.
+fn local_position(events: &[MissionEvent], time: DateTime<Utc>) -> Option<LocalPosition> {
+    let mut robot: Option<&str> = None;
+    let mut nearest: Option<LocalPosition> = None;
+    for event in events {
+        let (pose, frame) = match event {
+            MissionEvent::OdometryUpdate { data, .. } => (&data.pose, data.frame_id.as_str()),
+            MissionEvent::RobotPose { pose, .. } => (pose, "unknown"),
+            _ => continue,
+        };
+        let id = event.robot_id();
+        if robot.is_some() && robot != id {
+            return None;
+        }
+        robot = id;
+        let offset_seconds = (event.timestamp() - time).as_seconds_f64();
+        if offset_seconds.abs() <= MAX_POSE_AGE_SECONDS
+            && nearest
+                .as_ref()
+                .is_none_or(|n| offset_seconds.abs() < n.offset_seconds.abs())
+        {
+            nearest = Some(LocalPosition {
+                x: pose.x,
+                y: pose.y,
+                frame: frame.to_string(),
+                offset_seconds,
+            });
+        }
+    }
+    nearest
+}
+
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// Exports mission data to GIS-compatible formats
 pub struct GeospatialExporter;
 
 impl GeospatialExporter {
     /// Export failures as GeoJSON FeatureCollection
-    pub fn failures_to_geojson(failures: &[Failure]) -> GeoJsonExport {
+    ///
+    /// GeoJSON coordinates are longitude and latitude, which a mission does not
+    /// record, so `geometry` is null. When a pose from `events` is close enough
+    /// in time, its position is given in metres in the `local_*` properties.
+    pub fn failures_to_geojson(failures: &[Failure], events: &[MissionEvent]) -> GeoJsonExport {
         let mut features = Vec::new();
 
         for (idx, failure) in failures.iter().enumerate() {
@@ -88,12 +147,19 @@ impl GeospatialExporter {
                 properties.insert(format!("evidence_{}", key), value.clone());
             }
 
+            if let Some(position) = local_position(events, failure.timestamp) {
+                properties.insert("local_x_m".to_string(), position.x.to_string());
+                properties.insert("local_y_m".to_string(), position.y.to_string());
+                properties.insert("local_frame".to_string(), position.frame);
+                properties.insert(
+                    "local_pose_offset_s".to_string(),
+                    format!("{:.3}", position.offset_seconds),
+                );
+            }
+
             let feature = GeoJsonFeature {
                 r#type: "Feature".to_string(),
-                geometry: GeoJsonGeometry {
-                    r#type: "Point".to_string(),
-                    coordinates: vec![0.0, 0.0], // Would be populated from mission data
-                },
+                geometry: None,
                 properties,
             };
 
@@ -138,10 +204,10 @@ impl GeospatialExporter {
 
             let feature = GeoJsonFeature {
                 r#type: "Feature".to_string(),
-                geometry: GeoJsonGeometry {
+                geometry: Some(GeoJsonGeometry {
                     r#type: "Polygon".to_string(),
                     coordinates: coords.into_iter().flatten().collect(),
-                },
+                }),
                 properties,
             };
 
@@ -211,7 +277,10 @@ CRS: EPSG:4326
     }
 
     /// Export as KML format (Google Earth)
-    pub fn to_kml(failures: &[Failure]) -> String {
+    ///
+    /// Placemarks have no point, because a mission records no longitude or
+    /// latitude. The local position is in the description when it is known.
+    pub fn to_kml(failures: &[Failure], events: &[MissionEvent]) -> String {
         let mut kml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
@@ -221,19 +290,23 @@ CRS: EPSG:4326
         .to_string();
 
         for (idx, failure) in failures.iter().enumerate() {
+            let position = match local_position(events, failure.timestamp) {
+                Some(p) => format!(
+                    " Local position: x={:.2} m, y={:.2} m (frame: {}).",
+                    p.x, p.y, p.frame
+                ),
+                None => " Position not known.".to_string(),
+            };
             kml.push_str(&format!(
                 r#"
     <Placemark>
       <name>Failure {}: {}</name>
       <description>{}</description>
-      <Point>
-        <coordinates>0.0,0.0,0</coordinates>
-      </Point>
     </Placemark>
 "#,
                 idx + 1,
-                failure.failure_type,
-                failure.description
+                escape_xml(&failure.failure_type),
+                escape_xml(&format!("{}.{}", failure.description, position))
             ));
         }
 
@@ -277,7 +350,7 @@ mod tests {
             "Test failure".to_string(),
         );
 
-        let geojson = GeospatialExporter::failures_to_geojson(&[failure]);
+        let geojson = GeospatialExporter::failures_to_geojson(&[failure], &[]);
         assert_eq!(geojson.r#type, "FeatureCollection");
         assert_eq!(geojson.features.len(), 1);
     }
@@ -301,9 +374,58 @@ mod tests {
             "Test failure".to_string(),
         );
 
-        let kml = GeospatialExporter::to_kml(&[failure]);
+        let kml = GeospatialExporter::to_kml(&[failure], &[]);
         assert!(kml.contains("<?xml version"));
         assert!(kml.contains("<kml"));
         assert!(kml.contains("Placemark"));
+    }
+
+    fn pose(robot: &str, time: DateTime<Utc>, x: f64) -> MissionEvent {
+        MissionEvent::RobotPose {
+            robot_id: robot.to_string(),
+            timestamp: time,
+            pose: crate::core::event::Pose {
+                x,
+                y: 2.0,
+                z: 0.0,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+            },
+            confidence: None,
+        }
+    }
+
+    #[test]
+    fn failures_carry_the_nearest_recorded_position() {
+        let now = Utc::now();
+        let ms = chrono::Duration::milliseconds;
+        let failure = [Failure::new(
+            "near_collision".to_string(),
+            now,
+            0.9,
+            "high".to_string(),
+            "a < b".to_string(),
+        )];
+        let events = [
+            pose("r1", now - ms(500), 1.0),
+            pose("r1", now + ms(100), 7.5),
+        ];
+
+        let feature = &GeospatialExporter::failures_to_geojson(&failure, &events).features[0];
+        assert!(feature.geometry.is_none());
+        assert_eq!(feature.properties["local_x_m"], "7.5");
+        let kml = GeospatialExporter::to_kml(&failure, &events);
+        assert!(kml.contains("x=7.50") && kml.contains("a &lt; b"));
+        assert!(!kml.contains("<coordinates>"));
+
+        for unusable in [
+            vec![pose("r1", now + ms(5000), 1.0)],
+            vec![pose("r1", now, 1.0), pose("r2", now, 9.0)],
+        ] {
+            let feature = &GeospatialExporter::failures_to_geojson(&failure, &unusable).features[0];
+            assert!(!feature.properties.contains_key("local_x_m"));
+        }
     }
 }
