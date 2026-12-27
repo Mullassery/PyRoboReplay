@@ -1,6 +1,6 @@
 # Project status
 
-**PyPI version:** 2.13.0 · **Source version:** 2.13.0 · **Updated:** 2026-10-21
+**PyPI version:** 2.13.1 · **Source version:** 2.14.0 · **Updated:** 2026-12-27
 
 For the long engineering snapshot, see
 [`internal/ROADMAP_HONEST.md`](internal/ROADMAP_HONEST.md),

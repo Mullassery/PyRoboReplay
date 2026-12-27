@@ -111,7 +111,7 @@ PyRoboReplay ingests recorded robot missions (ROS 2 bags) into a unified timelin
 ## What it is not
 
 - **Not a real-time monitoring or fleet dashboard.** It works on recorded missions, not live streams. The `streaming` modules are internal building blocks, not a supported live fleet product.
-- **Not an MCAP importer yet.** MCAP export is supported; the Phase 14 MCAP adapter exists but is not wired into `Mission.from_ros_bag()`. ROS 2 SQLite `.db3` / `.bag` is the supported ingest today.
+- **Not an MCAP importer yet.** MCAP export is supported, and `EcosystemSession.from_mcap()` reads PyRoboSimulator `roboreco-v1` recordings, but `Mission.from_ros_bag()` cannot read MCAP files. ROS 2 SQLite `.db3` / `.bag` is the supported ingest today.
 - **Phases 16-20 are not typed Python APIs.** Six implemented Rust operations are reachable through the JSON-only `ops()` / `run_op()` bridge ([Advanced operations](docs/ADVANCED_OPS.md)); the rest of those modules, including decision reconstruction, clustering, scenario analysis, and rule extraction, remain Rust-library-only.
 - **Phase 12 does not run DINO/SAM models.** It ingests detections produced by an external open-vocabulary run and performs gap analysis.
 - **Alpamayo / AlpaSim are not executed here.** The adapters consume offline artifacts; model weights, licensing, and GPU requirements stay upstream.
@@ -333,7 +333,7 @@ Canonical facts for automated tooling and coding agents:
 | Python | `>=3.10` |
 | Core | Rust/PyO3 extension; Rust crate also exposes a CLI |
 | Main Python entry points | `Mission.from_ros_bag()`, `detect_failures()`, `analyze_failure()`, `analyze_detection_gaps()`, `build_alpamayo_report()`, `ops()` |
-| Supported ingest | ROS 2 SQLite `.db3` / `.bag` only (MCAP import not wired) |
+| Supported ingest | ROS 2 SQLite `.db3` / `.bag`; `roboreco-v1` MCAP through `EcosystemSession` (no general MCAP import) |
 | Source layout | `src/` (Rust), `pyroboreplay/` (Python surface), `tests/` |
 | Python tests | `pytest tests/ -v` after `maturin develop --release` (local; not wired into CI) |
 | Rust unit tests | `cargo test --lib` (CI) |
@@ -398,7 +398,7 @@ PyRoboReplay is one of six complementary, composable tools in the Mullassery **r
 | [PyRoboSimulator](../PyRoboSimulator) | Simulation | World simulator for autonomous systems, with a FastAPI backend. |
 | [PyRoboFrames](../PyRoboFrames) | Learning data | Rust-backed ML dataloader for robot-learning datasets (native LeRobot format, Apple Silicon hardware video decode). |
 | [PyRoboReplay](../PyRoboReplay) | Mission forensics | **This project** — forensic-debugging and causal-analysis engine for autonomous robot mission replay. |
-| [SyncFleet](../SyncFleet) | Fleet coordination | Rust + SQLite, peer-to-peer state sync for robotics fleets — mutual-TLS 1.3, version-vector replication, mDNS discovery; conflict resolution on the roadmap. |
+| [SyncFleet](../SyncFleet) | Fleet coordination | Rust + SQLite, peer-to-peer state sync for robotics fleets — mutual-TLS 1.3, version-vector replication, mDNS discovery, and configurable conflict policies. |
 
 Each works standalone, but they're complementary by design. [Browse all projects →](../Mullassery-profile)
 
