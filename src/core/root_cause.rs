@@ -292,6 +292,7 @@ impl RootCauseAnalyzer {
             .iter()
             .filter_map(|idx| {
                 self.events.get(*idx).map(|e| match e {
+                    e if e.reported_error().is_some() => e.reported_error().unwrap_or_default(),
                     MissionEvent::ObstacleDetected { .. } => "Obstacle Detected".to_string(),
                     MissionEvent::NavigationDecision { .. } => "Navigation Decision".to_string(),
                     MissionEvent::RobotPose { .. } => "Robot Pose Update".to_string(),

@@ -66,6 +66,9 @@ def export_mcap(mission: Any, path: str | Path) -> str:
                         "event_type": {"type": "string"},
                         "robot_id": {"type": ["string", "null"]},
                         "sensor_type": {"type": ["string", "null"]},
+                        "topic": {"type": ["string", "null"]},
+                        "message_type": {"type": ["string", "null"]},
+                        "summary": {"type": ["string", "null"]},
                     },
                 }
             ).encode("utf-8"),
@@ -85,6 +88,10 @@ def export_mcap(mission: Any, path: str | Path) -> str:
                 "event_type": event.get_event_type(),
                 "robot_id": event.get_robot_id(),
                 "sensor_type": event.get_sensor_type(),
+                # Missions that are not from a bag may have events without these
+                "topic": getattr(event, "get_topic", lambda: None)(),
+                "message_type": getattr(event, "get_message_type", lambda: None)(),
+                "summary": getattr(event, "get_summary", lambda: None)(),
             }
             ts = _to_ns(event.get_timestamp())
             writer.add_message(

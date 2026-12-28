@@ -16,6 +16,7 @@ pub mod failure_detection;
 pub mod geospatial_export;
 pub mod incident_analysis;
 pub mod incident_bundle;
+pub mod message_source;
 pub mod multi_robot;
 pub mod pyterrain_bridge;
 pub mod pyterrainmap;
@@ -74,6 +75,7 @@ pub use incident_analysis::{
 pub use incident_bundle::{
     BundleError, BundleManifest, IncidentBundle, LayerAvailability, LayerFileInventory, TimeRange,
 };
+pub use message_source::{MessageSource, TopicSummary};
 pub use multi_robot::{
     CommunicationLink, CoordinationEvent, CoordinationPattern, FleetSnapshot, InterRobotCausalLink,
     MultiRobotCoordinationAnalyzer, MultiRobotCoordinationStats, RobotState,

@@ -26,31 +26,46 @@ use core::event::{MissionEvent, MissionRecord};
 use core::explanation::ExplanationGenerator;
 use core::failure_actions::{Action as RustAction, ActionRecommender};
 use core::geospatial_export::GeospatialExporter;
+use core::message_source::{undecoded_messages, undecoded_text, TopicSummary};
 use core::root_cause::RootCauseAnalysis as RustRootCauseAnalysis;
 use core::Timeline;
 use pyo3::prelude::*;
+use std::sync::Arc;
 
 /// Python wrapper for a Mission
 #[pyclass]
 pub struct Mission {
-    inner: MissionRecord,
+    inner: Arc<MissionRecord>,
     timeline: Timeline,
 }
 
 #[pymethods]
 impl Mission {
     /// Load a mission from a ROS 2 bag file
+    ///
+    /// Emits a `UserWarning` naming the topics whose messages were not decoded.
+    /// `get_topics()` returns the same information.
     #[staticmethod]
-    pub fn from_ros_bag(path: &str) -> PyResult<Mission> {
+    pub fn from_ros_bag(py: Python<'_>, path: &str) -> PyResult<Mission> {
         let adapter = Ros2Adapter::new();
         let inner = adapter
             .read(path)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))?;
 
+        if let Some(text) = undecoded_text(&inner.topics) {
+            // A C string cannot hold a NUL byte, which a damaged bag might contain
+            let text = std::ffi::CString::new(text.replace('\0', ""))?;
+            let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
+            PyErr::warn(py, &category, &text, 1)?;
+        }
+
         let mut timeline = Timeline::new();
         timeline.add_mission(inner.clone());
 
-        Ok(Mission { inner, timeline })
+        Ok(Mission {
+            inner: Arc::new(inner),
+            timeline,
+        })
     }
 
     /// Get the mission ID
@@ -83,34 +98,21 @@ impl Mission {
     /// Get sensor frames of a specific type
     ///
     /// Args:
-    ///     sensor_type (str): Type of sensor ("lidar", "camera", "imu", "odometry", "costmap")
+    ///     sensor_type (str): Type of sensor ("lidar", "camera", "imu", "odometry",
+    ///         "costmap", "point_cloud")
     ///
     /// Returns:
     ///     List of Event objects for that sensor type
     pub fn get_sensor_frames(&self, sensor_type: &str) -> PyResult<Vec<Event>> {
-        let events = self
-            .timeline
-            .get_sensor_frames(&self.inner.id.to_string(), sensor_type)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-
-        Ok(events
-            .iter()
-            .map(|e| Event::from_event((*e).clone()))
-            .collect())
+        Ok(self.events_where(|e| e.sensor_type() == Some(sensor_type)))
     }
 
     /// Get multiple sensor types at once
     pub fn get_multi_sensor_frames(&self, sensor_types: Vec<String>) -> PyResult<Vec<Event>> {
-        let sensor_refs: Vec<&str> = sensor_types.iter().map(|s| s.as_str()).collect();
-        let events = self
-            .timeline
-            .get_multi_sensor_frames(&self.inner.id.to_string(), &sensor_refs)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-
-        Ok(events
-            .iter()
-            .map(|e| Event::from_event((*e).clone()))
-            .collect())
+        Ok(self.events_where(|e| {
+            e.sensor_type()
+                .is_some_and(|sensor| sensor_types.iter().any(|wanted| wanted == sensor))
+        }))
     }
 
     /// Get all events at a specific timestamp
@@ -119,15 +121,19 @@ impl Mission {
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?
             .with_timezone(&chrono::Utc);
 
-        let events = self
-            .timeline
-            .get_events_at_timestamp(&self.inner.id.to_string(), ts)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(self.events_where(|e| e.timestamp() == ts))
+    }
 
-        Ok(events
-            .iter()
-            .map(|e| Event::from_event((*e).clone()))
-            .collect())
+    /// Get every topic of the recording, including those that were not decoded
+    ///
+    /// Empty when the mission did not come from a bag.
+    pub fn get_topics(&self) -> Vec<Topic> {
+        self.inner.topics.iter().cloned().map(Topic).collect()
+    }
+
+    /// Get the number of recorded messages that did not become events
+    pub fn get_undecoded_message_count(&self) -> usize {
+        undecoded_messages(&self.inner.topics)
     }
 
     /// Get event counts by type
@@ -146,16 +152,12 @@ impl Mission {
 
     /// Get all events
     pub fn get_all_events(&self) -> Vec<Event> {
-        self.inner
-            .events
-            .iter()
-            .map(|e| Event::from_event(e.clone()))
-            .collect()
+        self.events_where(|_| true)
     }
 
     /// Export mission to JSON
     pub fn to_json(&self) -> PyResult<String> {
-        serde_json::to_string(&self.inner)
+        serde_json::to_string(&*self.inner)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))
     }
 
@@ -209,11 +211,8 @@ impl Mission {
             .events
             .iter()
             .enumerate()
-            .min_by_key(|(_, e)| {
-                let diff = e.timestamp() - target_timestamp;
-                let abs_diff = if diff.num_seconds() < 0 { -diff } else { diff };
-                abs_diff.num_milliseconds()
-            })
+            .filter(|(_, e)| !e.is_context())
+            .min_by_key(|(_, e)| (e.timestamp() - target_timestamp).abs())
             .map(|(idx, _)| idx);
 
         let failure_idx = match failure_idx {
@@ -270,11 +269,9 @@ impl Mission {
         let failures = detector.detect_all();
 
         // Find the closest failure to this timestamp
-        let failure_opt = failures.iter().min_by_key(|f| {
-            let diff = f.timestamp - target_timestamp;
-            let abs_diff = if diff.num_seconds() < 0 { -diff } else { diff };
-            abs_diff.num_milliseconds()
-        });
+        let failure_opt = failures
+            .iter()
+            .min_by_key(|f| (f.timestamp - target_timestamp).abs());
 
         match failure_opt {
             Some(failure) => Ok(ExplanationGenerator::explain(failure)),
@@ -309,11 +306,9 @@ impl Mission {
         let failures = detector.detect_all();
 
         // Find the closest failure to this timestamp
-        let failure_opt = failures.iter().min_by_key(|f| {
-            let diff = f.timestamp - target_timestamp;
-            let abs_diff = if diff.num_seconds() < 0 { -diff } else { diff };
-            abs_diff.num_milliseconds()
-        });
+        let failure_opt = failures
+            .iter()
+            .min_by_key(|f| (f.timestamp - target_timestamp).abs());
 
         match failure_opt {
             Some(failure) => {
@@ -368,6 +363,62 @@ impl Mission {
     }
 }
 
+impl Mission {
+    fn events_where(&self, wanted: impl Fn(&MissionEvent) -> bool) -> Vec<Event> {
+        self.inner
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| wanted(event))
+            .map(|(index, event)| Event::new(&self.inner, index, event))
+            .collect()
+    }
+}
+
+/// One topic of a recording
+#[pyclass]
+pub struct Topic(TopicSummary);
+
+#[pymethods]
+impl Topic {
+    /// Get the topic name (e.g., "/scan")
+    pub fn get_name(&self) -> String {
+        self.0.name.clone()
+    }
+
+    /// Get the message type (e.g., "sensor_msgs/msg/LaserScan")
+    pub fn get_message_type(&self) -> String {
+        self.0.message_type.clone()
+    }
+
+    /// Get the number of recorded messages
+    pub fn get_message_count(&self) -> usize {
+        self.0.messages
+    }
+
+    /// Get the number of messages that became events
+    pub fn get_decoded_count(&self) -> usize {
+        self.0.decoded
+    }
+
+    /// Get the number of messages that could not be decoded
+    pub fn get_undecoded_count(&self) -> usize {
+        self.0.undecoded
+    }
+
+    /// Get why messages were not decoded, or None when all were
+    pub fn get_undecoded_reason(&self) -> Option<String> {
+        self.0.undecoded_reason.clone()
+    }
+
+    pub fn __repr__(&self) -> String {
+        format!(
+            "Topic(name='{}', type='{}', decoded={}/{})",
+            self.0.name, self.0.message_type, self.0.decoded, self.0.messages
+        )
+    }
+}
+
 /// Python wrapper for an Event
 #[pyclass]
 pub struct Event {
@@ -375,20 +426,34 @@ pub struct Event {
     timestamp: String,
     robot_id: Option<String>,
     sensor_type: Option<String>,
+    topic: Option<String>,
+    message_type: Option<String>,
+    log_time: Option<String>,
+    publish_time: Option<String>,
+    mission: Arc<MissionRecord>,
+    index: usize,
 }
 
 impl Event {
-    fn from_event(event: MissionEvent) -> Self {
+    fn new(mission: &Arc<MissionRecord>, index: usize, event: &MissionEvent) -> Self {
         let timestamp = event.timestamp().to_rfc3339();
         let robot_id = event.robot_id().map(|s| s.to_string());
         let sensor_type = event.sensor_type().map(|s| s.to_string());
         let event_type = event.event_type().to_string();
+        let topic = mission.source_topic(index);
+        let source = mission.source(index);
 
         Event {
             event_type,
             timestamp,
             robot_id,
             sensor_type,
+            topic: topic.map(|t| t.name.clone()),
+            message_type: topic.map(|t| t.message_type.clone()),
+            mission: Arc::clone(mission),
+            index,
+            log_time: source.map(|s| s.log_time.to_rfc3339()),
+            publish_time: source.and_then(|s| s.publish_time).map(|t| t.to_rfc3339()),
         }
     }
 }
@@ -413,6 +478,52 @@ impl Event {
     /// Get sensor type (if applicable)
     pub fn get_sensor_type(&self) -> Option<String> {
         self.sensor_type.clone()
+    }
+
+    /// Get the topic the event was recorded on, or None when it is not from a bag
+    pub fn get_topic(&self) -> Option<String> {
+        self.topic.clone()
+    }
+
+    /// Get the recorded message type (e.g., "sensor_msgs/msg/Imu")
+    pub fn get_message_type(&self) -> Option<String> {
+        self.message_type.clone()
+    }
+
+    /// Get the recorded values as a dict
+    ///
+    /// Infinite and NaN numbers become None. Images and point clouds are lists
+    /// of byte values, so prefer `get_summary()` for those.
+    pub fn get_data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let to_error =
+            |e: serde_json::Error| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string());
+        let value = serde_json::to_value(&self.mission.events[self.index]).map_err(to_error)?;
+        // An event serializes as {"Variant": {fields}}
+        let fields = match value {
+            serde_json::Value::Object(map) => map.into_iter().next().map(|(_, fields)| fields),
+            other => Some(other),
+        };
+        let text = serde_json::to_string(&fields).map_err(to_error)?;
+        py.import("json")?.call_method1("loads", (text,))
+    }
+
+    /// Get the recorded content in one line, for velocities, transforms, logs,
+    /// diagnostics, point clouds and compressed images. None for other events.
+    pub fn get_summary(&self) -> Option<String> {
+        self.mission.events[self.index].summary()
+    }
+
+    /// Get when the recorder received the message, in ISO 8601 format
+    ///
+    /// `get_timestamp()` is the message header's stamp when it has one.
+    pub fn get_log_time(&self) -> Option<String> {
+        self.log_time.clone()
+    }
+
+    /// Get when the message was published, or None when the bag does not store
+    /// it. ROS 2 `.db3` bags never do.
+    pub fn get_publish_time(&self) -> Option<String> {
+        self.publish_time.clone()
     }
 
     pub fn __repr__(&self) -> String {
@@ -852,7 +963,7 @@ fn mission_from_ecosystem_py(name: &str, events_json: &str) -> PyResult<Mission>
     timeline.add_mission(record.clone());
 
     Ok(Mission {
-        inner: record,
+        inner: Arc::new(record),
         timeline,
     })
 }
@@ -942,6 +1053,7 @@ fn ops_py() -> Vec<(String, String, String)> {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Mission>()?;
     m.add_class::<Event>()?;
+    m.add_class::<Topic>()?;
     m.add_class::<Failure>()?;
     m.add_class::<Hypothesis>()?;
     m.add_class::<RootCauseAnalysis>()?;

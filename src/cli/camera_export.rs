@@ -34,8 +34,9 @@ impl Default for CameraExportConfig {
 pub struct FrameMetadata {
     pub index: usize,
     pub timestamp: String,
-    pub width: u32,
-    pub height: u32,
+    /// `None` when a compressed image's header cannot be read
+    pub width: Option<u32>,
+    pub height: Option<u32>,
     pub encoding: String,
     pub event_index: usize, // Index in mission.events
 }
@@ -64,20 +65,29 @@ pub fn export_camera_to_html(
     let mut frame_index = 0;
 
     for (event_index, event) in mission.events.iter().enumerate() {
-        if let MissionEvent::CameraFrame {
-            timestamp, data, ..
-        } = event
-        {
-            frames.push(FrameMetadata {
-                index: frame_index,
-                timestamp: timestamp.to_rfc3339(),
-                width: data.width,
-                height: data.height,
-                encoding: data.encoding.clone(),
-                event_index,
-            });
-            frame_index += 1;
-        }
+        let (size, encoding) = match event {
+            MissionEvent::CameraFrame { data, .. } => {
+                (Some((data.width, data.height)), &data.encoding)
+            }
+            MissionEvent::CompressedImage { data, .. } => {
+                let reader = image::ImageReader::new(std::io::Cursor::new(&data.data));
+                let size = reader
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|reader| reader.into_dimensions().ok());
+                (size, &data.format)
+            }
+            _ => continue,
+        };
+        frames.push(FrameMetadata {
+            index: frame_index,
+            timestamp: event.timestamp().to_rfc3339(),
+            width: size.map(|s| s.0),
+            height: size.map(|s| s.1),
+            encoding: encoding.clone(),
+            event_index,
+        });
+        frame_index += 1;
     }
 
     if frames.is_empty() {
@@ -488,13 +498,13 @@ fn generate_timeline_html(
             frameCounter.textContent = (currentIndex + 1) + ' / ' + manifest.frames.length;
             frameTimestamp.textContent = frameData.timestamp;
             encodingDisplay.textContent = frameData.encoding;
-            displaySizeSpan.textContent = frameData.width + '×' + frameData.height + 'px';
+            displaySizeSpan.textContent = (frameData.width ?? '?') + '×' + (frameData.height ?? '?') + 'px';
 
             // Note: Actual frame loading from mission file would happen here
             // For now, show that frame loading is ready
             displayMessage(
                 '📹 Frame ' + (currentIndex + 1) + ' ready to load',
-                'Frame dimensions: ' + frameData.width + '×' + frameData.height +
+                'Frame dimensions: ' + (frameData.width ?? '?') + '×' + (frameData.height ?? '?') +
                 ' | Encoding: ' + frameData.encoding
             );
         }}
@@ -672,14 +682,14 @@ mod tests {
         let meta = FrameMetadata {
             index: 0,
             timestamp: "2026-07-21T10:00:00Z".to_string(),
-            width: 640,
-            height: 480,
+            width: Some(640),
+            height: Some(480),
             encoding: "rgb8".to_string(),
             event_index: 0,
         };
 
         assert_eq!(meta.index, 0);
-        assert_eq!(meta.width, 640);
+        assert_eq!(meta.width, Some(640));
     }
 
     #[test]

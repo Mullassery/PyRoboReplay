@@ -90,6 +90,13 @@ def export_mission(
         line = f"{event.get_event_type()}"
         if event.get_robot_id():
             line += f" robot={event.get_robot_id()}"
+        # Missions that are not from a bag may have events without a topic
+        topic = getattr(event, "get_topic", lambda: None)()
+        if topic:
+            line += f" topic={topic}"
+        summary = getattr(event, "get_summary", lambda: None)()
+        if summary:
+            line += f" {summary}"
         rr.log(f"events/{sensor}", rr.TextLog(line))
 
     for failure in mission.detect_failures():

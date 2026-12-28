@@ -100,7 +100,7 @@ pyroboreplay analyze mission.bag
 ```
 
 ### `pyroboreplay list`
-Discover available sensors in a mission
+Discover the sensors and topics in a mission
 
 ```bash
 pyroboreplay list mission.bag
@@ -111,6 +111,10 @@ pyroboreplay list mission.bag
 #     camera (18000 frames)
 #     imu (60000 frames)
 #     odometry (12000 frames)
+#
+#   Topics (decoded/recorded messages):
+#     /scan [sensor_msgs/msg/LaserScan] 6000/6000
+#     /arm/state [my_robot_msgs/msg/ArmState] 0/6000  no decoder for this message type
 ```
 
 ## 🏗️ Typical Workflows

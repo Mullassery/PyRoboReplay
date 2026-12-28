@@ -12,6 +12,8 @@ pub struct MissionSummary {
     pub events: usize,
     pub duration_seconds: f64,
     pub event_counts: BTreeMap<String, usize>,
+    /// Recorded messages that did not become events, by topic
+    pub undecoded_counts: BTreeMap<String, usize>,
     pub failure_counts: BTreeMap<String, usize>,
 }
 
@@ -37,6 +39,12 @@ impl MissionSummary {
                 _ => 0.0,
             },
             event_counts,
+            undecoded_counts: mission
+                .topics
+                .iter()
+                .filter(|t| t.undecoded > 0)
+                .map(|t| (t.name.clone(), t.undecoded))
+                .collect(),
             failure_counts,
         }
     }
@@ -68,6 +76,11 @@ impl MissionComparison {
         text.push_str(&row("events", self.first.events, self.second.events));
         text.push_str("\nEvents by type\n");
         text.push_str(&rows(&self.first.event_counts, &self.second.event_counts));
+        text.push_str("\nMessages not decoded, by topic\n");
+        text.push_str(&rows(
+            &self.first.undecoded_counts,
+            &self.second.undecoded_counts,
+        ));
         text.push_str("\nDetected failures by type\n");
         text.push_str(&rows(
             &self.first.failure_counts,

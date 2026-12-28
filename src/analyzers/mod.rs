@@ -221,15 +221,18 @@ impl MissionAnalysisData {
             message_timestamps: Vec::new(),
         };
 
-        for event in &mission.events {
+        for (index, event) in mission.events.iter().enumerate() {
             let timestamp = seconds(event.timestamp());
             if let Some(sensor) = event.sensor_type() {
                 data.message_timestamps.push(MessageTimestamp {
                     timestamp,
                     message_type: event.event_type().to_string(),
-                    sensor_id: match event.robot_id() {
-                        Some(robot) => format!("{robot}/{sensor}"),
-                        None => sensor.to_string(),
+                    // Two sensors of one kind have separate clocks, so use
+                    // the topic when it is known
+                    sensor_id: match (mission.source_topic(index), event.robot_id()) {
+                        (Some(topic), _) => topic.name.clone(),
+                        (None, Some(robot)) => format!("{robot}/{sensor}"),
+                        (None, None) => sensor.to_string(),
                     },
                 });
             }

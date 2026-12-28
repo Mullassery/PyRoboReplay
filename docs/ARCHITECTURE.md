@@ -114,7 +114,9 @@ Query topics table
     ↓
 Query messages table (ORDER BY timestamp)
     ↓
-For each message: parse → normalize to MissionEvent
+For each topic: choose a decoder by message type
+    ↓
+For each message: decode → MissionEvent with its source, or count it as undecoded
     ↓
 Create MissionRecord (sorted by timestamp)
     ↓

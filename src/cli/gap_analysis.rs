@@ -3,11 +3,13 @@
 //! Handles output formatting for gap detection results.
 
 use crate::analyzers::{RealityGapFinding, Severity};
+use crate::core::message_source::{undecoded_text, TopicSummary};
 
 /// Format gap findings for display
 pub struct GapFormatter {
     detail: bool,
     not_run: Vec<(&'static str, &'static str)>,
+    topics: Vec<TopicSummary>,
 }
 
 impl GapFormatter {
@@ -15,6 +17,7 @@ impl GapFormatter {
         GapFormatter {
             detail,
             not_run: Vec::new(),
+            topics: Vec::new(),
         }
     }
 
@@ -24,14 +27,24 @@ impl GapFormatter {
         self
     }
 
-    fn not_run_text(&self) -> String {
-        if self.not_run.is_empty() {
-            return String::new();
+    /// Name the topics whose messages the checks could not read
+    pub fn with_topics(mut self, topics: Vec<TopicSummary>) -> Self {
+        self.topics = topics;
+        self
+    }
+
+    /// What the findings do not cover
+    fn coverage_text(&self) -> String {
+        let mut text = String::new();
+        if !self.not_run.is_empty() {
+            text.push_str("Checks not run, because this recording has no input for them:\n");
         }
-        let mut text =
-            String::from("Checks not run, because this recording has no input for them:\n");
         for (check, needs) in &self.not_run {
             text.push_str(&format!("  - {check} (needs {needs})\n"));
+        }
+        if let Some(undecoded) = undecoded_text(&self.topics) {
+            text.push_str(&undecoded);
+            text.push('\n');
         }
         text
     }
@@ -42,7 +55,7 @@ impl GapFormatter {
 
         if findings.is_empty() {
             output.push_str("No reality gaps found by the checks that ran.\n");
-            output.push_str(&self.not_run_text());
+            output.push_str(&self.coverage_text());
             return output;
         }
 
@@ -79,7 +92,7 @@ impl GapFormatter {
         for (idx, finding) in findings.iter().enumerate() {
             output.push_str(&self.format_finding(idx + 1, finding));
         }
-        output.push_str(&self.not_run_text());
+        output.push_str(&self.coverage_text());
 
         output
     }
@@ -110,6 +123,7 @@ impl GapFormatter {
             "checks_not_run": self.not_run.iter().map(|(check, needs)| {
                 serde_json::json!({"check": check, "needs": needs})
             }).collect::<Vec<_>>(),
+            "topics": self.topics,
             "summary": {
                 "total": findings.len(),
                 "critical": findings.iter().filter(|f| f.severity == Severity::Critical).count(),
@@ -333,6 +347,16 @@ impl GapFormatter {
                 html.push_str(&format!("        <li>{check} (needs {needs})</li>\n"));
             }
             html.push_str("    </ul>\n");
+        }
+        if let Some(undecoded) = undecoded_text(&self.topics) {
+            // Topic names come from the bag
+            let escaped = undecoded
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            html.push_str(&format!(
+                "    <h2>Messages not decoded</h2>\n    <pre>{escaped}</pre>\n"
+            ));
         }
 
         html.push_str("</body></html>");

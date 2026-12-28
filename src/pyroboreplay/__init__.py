@@ -5,7 +5,7 @@ Rust-powered extension via PyO3/maturin. The compiled extension module is
 built from src/lib.rs's `#[pymodule] fn _core` (see `[tool.maturin]` in
 pyproject.toml) and re-exported here so `from pyroboreplay import Mission`
 works directly, matching the classes `src/lib.rs`'s `#[pymodule]` actually
-registers: Mission, Event, Failure, Hypothesis, RootCauseAnalysis, Action,
+registers: Mission, Event, Topic, Failure, Hypothesis, RootCauseAnalysis, Action,
 FleetStatistics, GeoHotspot. Phase 16-20 Rust libraries are reachable through
 the JSON operation bridge (`ops()` and `run_op()`); they are not typed Python
 classes.
@@ -20,6 +20,7 @@ from ._core import (
     Hypothesis,
     Mission,
     RootCauseAnalysis,
+    Topic,
     analyze_detection_gaps,
     analyze_nav2_diagnostics,
     build_navigation_session,
@@ -91,6 +92,7 @@ __all__ = [
     "Mission",
     "RerunUnavailable",
     "RootCauseAnalysis",
+    "Topic",
     "analyze_detection_gaps",
     "analyze_nav2_diagnostics",
     "asl_report_to_markdown",
