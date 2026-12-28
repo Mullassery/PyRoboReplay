@@ -85,8 +85,8 @@ PyRoboReplay ingests recorded robot missions (ROS 2 bags) into a unified timelin
 - **Reality-gap analysis** — checks message timing in a bag and lists the checks it could not run for lack of input, as text, JSON or HTML (`analyze --detect-gaps`).
 - **Failure detection and diagnosis** — `Mission.detect_failures()`, `Mission.analyze_failure()` with hypotheses, confidence, and prioritized actions.
 - **Mission comparison** — duration, event and detected-failure totals of two bags, side by side (`compare`, `--json`). It does not align the missions in time.
-- **Topic listing** — inspect available topics in a bag (`list`).
-- **Real ROS 2 CDR decoding** — standard `sensor_msgs` / `nav_msgs` / `geometry_msgs` binary layouts are decoded from real message bytes (`src/adapters/cdr.rs`); pose `confidence` is derived from the real position-covariance trace, so localization-loss detection fires on real data.
+- **Topic listing** — every topic in a bag with its type and how many of its messages were decoded (`list`, `Mission.get_topics()`).
+- **Real ROS 2 CDR decoding** — standard `sensor_msgs` / `nav_msgs` / `geometry_msgs` binary layouts are decoded from real message bytes (`src/adapters/cdr.rs`); pose `confidence` is derived from the real position-covariance trace, so localization-loss detection fires on real data. Decoders are chosen by message type, for 14 types: laser scans, images, IMU, odometry, poses with covariance, velocity commands, transforms, logs, diagnostics, occupancy grids, point clouds, compressed images and camera info ([list](docs/API.md#topics-and-undecoded-messages)). Messages of any other type, including custom ones, are not decoded; loading a bag names them and counts them.
 - **Retrospective detection gaps (Phase 12)** — ingest externally generated DINO detections and compare them with the robot's YOLO detections (`forensics --dino`, `analyze_detection_gaps()`).
 - **RGB + thermal fusion (Phase 13)** — ingest RGB detections and a thermal frame, then fuse them (`forensics --rgb --thermal`, `fuse_rgb_thermal()`).
 - **Navigation sessions (Phase 14)** — build a unified timeline from a recorded ROS 2 bag plus optional Linux logs and Nav2 exports (`session`, `build_navigation_session()`).
@@ -321,7 +321,7 @@ pyroboreplay session mission.bag --logs system.log --log-type syslog
 pyroboreplay terrain terrain-grid.json --format json
 ```
 
-The Python package exports `Mission`, `Event`, `Failure`, `Hypothesis`, `RootCauseAnalysis`, `Action`, `FleetStatistics`, `GeoHotspot`, plus `load_pyterrainmap_grid`, `analyze_detection_gaps`, `fuse_rgb_thermal`, `analyze_nav2_diagnostics`, `build_navigation_session`, and the Phase 16-20 JSON bridge (`ops`, `run_op`; see [Advanced operations](docs/ADVANCED_OPS.md)). World-knowledge and typed advanced-analysis APIs still live in the Rust core only.
+The Python package exports `Mission`, `Event`, `Topic`, `Failure`, `Hypothesis`, `RootCauseAnalysis`, `Action`, `FleetStatistics`, `GeoHotspot`, plus `load_pyterrainmap_grid`, `analyze_detection_gaps`, `fuse_rgb_thermal`, `analyze_nav2_diagnostics`, `build_navigation_session`, and the Phase 16-20 JSON bridge (`ops`, `run_op`; see [Advanced operations](docs/ADVANCED_OPS.md)). World-knowledge and typed advanced-analysis APIs still live in the Rust core only.
 
 ## For AI agents
 

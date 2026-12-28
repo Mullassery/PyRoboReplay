@@ -131,6 +131,13 @@ impl TimelineCorrelationEngine {
             | MissionEvent::OdometryUpdate { .. }
             | MissionEvent::CostmapUpdate { .. }
             | MissionEvent::RobotPose { .. }
+            | MissionEvent::Velocity { .. }
+            | MissionEvent::Transforms { .. }
+            | MissionEvent::RosLog { .. }
+            | MissionEvent::Diagnostics { .. }
+            | MissionEvent::PointCloud { .. }
+            | MissionEvent::CompressedImage { .. }
+            | MissionEvent::CameraInfo { .. }
             | MissionEvent::NavigationDecision { .. }
             | MissionEvent::ObstacleDetected { .. }
             | MissionEvent::CommunicationEvent { .. }

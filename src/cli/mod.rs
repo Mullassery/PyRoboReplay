@@ -16,6 +16,7 @@ mod tests_consolidation_integration;
 
 use crate::adapters::{ros2::Ros2Adapter, MissionAdapter};
 use crate::core::event::MissionRecord;
+use crate::core::message_source::undecoded_text;
 use args::{Cli, Commands};
 use camera_export::export_camera_to_html;
 use clap::Parser;
@@ -63,8 +64,7 @@ where
             tracing::info!("Replaying: {}", bag_file);
 
             // Parse the bag file
-            let adapter = Ros2Adapter::new();
-            let mut mission = adapter.read(&bag_file)?;
+            let mut mission = load_bag(&bag_file)?;
 
             tracing::info!("Loaded mission with {} events", mission.event_count());
 
@@ -119,10 +119,9 @@ where
             json: output_json,
         } => {
             tracing::info!("Comparing: {} vs {}", bag_file_1, bag_file_2);
-            let adapter = Ros2Adapter::new();
             let comparison = compare::MissionComparison {
-                first: compare::MissionSummary::new(&bag_file_1, &adapter.read(&bag_file_1)?),
-                second: compare::MissionSummary::new(&bag_file_2, &adapter.read(&bag_file_2)?),
+                first: compare::MissionSummary::new(&bag_file_1, &load_bag(&bag_file_1)?),
+                second: compare::MissionSummary::new(&bag_file_2, &load_bag(&bag_file_2)?),
             };
             if output_json {
                 let response = JsonResponse::success(comparison);
@@ -141,8 +140,7 @@ where
             json: output_json,
         } => {
             tracing::info!("Analyzing: {}", bag_file);
-            let adapter = Ros2Adapter::new();
-            let mission = adapter.read(&bag_file)?;
+            let mission = load_bag(&bag_file)?;
 
             // Handle gap detection if requested
             if detect_gaps {
@@ -156,8 +154,9 @@ where
                 let findings = detector.analyze_mission(&analysis_data);
 
                 // Format output
-                let formatter =
-                    GapFormatter::new(detail).with_checks_not_run(analysis_data.checks_not_run());
+                let formatter = GapFormatter::new(detail)
+                    .with_checks_not_run(analysis_data.checks_not_run())
+                    .with_topics(mission.topics.clone());
                 let output_text = match output_format.as_str() {
                     "json" => formatter.format_json(&findings).to_string(),
                     "html" => formatter.format_html(&findings, &mission.id.to_string()),
@@ -196,6 +195,9 @@ where
                 println!("\nEvent types:");
                 for (event_type, count) in event_counts {
                     println!("  {}: {}", event_type, count);
+                }
+                if let Some(text) = undecoded_text(&mission.topics) {
+                    println!("\n{text}");
                 }
             }
         }
@@ -361,8 +363,7 @@ where
             output,
             format,
         } => {
-            let adapter = Ros2Adapter::new();
-            let mission = adapter.read(&bag_file)?;
+            let mission = load_bag(&bag_file)?;
             match format.to_ascii_lowercase().as_str() {
                 "mcap" => {
                     export::export_mcap(&mission, &output)?;
@@ -387,8 +388,7 @@ where
             json: output_json,
         } => {
             tracing::info!("Listing topics in: {}", bag_file);
-            let adapter = Ros2Adapter::new();
-            let mission = adapter.read(&bag_file)?;
+            let mission = load_bag(&bag_file)?;
 
             // Get unique sensors
             let sensors: std::collections::HashSet<_> = mission
@@ -417,7 +417,8 @@ where
                 let response = JsonResponse::success(serde_json::json!({
                     "mission_id": mission.id.to_string(),
                     "mission_name": mission.name,
-                    "sensors": sensor_data
+                    "sensors": sensor_data,
+                    "topics": mission.topics
                 }));
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {
@@ -431,11 +432,31 @@ where
                         .count();
                     println!("  {} ({} frames)", sensor, count);
                 }
+                println!("\nTopics (decoded/recorded messages):");
+                for topic in &mission.topics {
+                    print!(
+                        "  {} [{}] {}/{}",
+                        topic.name, topic.message_type, topic.decoded, topic.messages
+                    );
+                    match &topic.undecoded_reason {
+                        Some(reason) => println!("  {reason}"),
+                        None => println!(),
+                    }
+                }
             }
         }
     }
 
     Ok(())
+}
+
+/// Load a bag, and say on stderr which messages are missing from the mission.
+fn load_bag(path: &str) -> Result<MissionRecord, Box<dyn Error>> {
+    let mission = Ros2Adapter::new().read(path)?;
+    if let Some(text) = undecoded_text(&mission.topics) {
+        eprintln!("Warning: {path}: {text}");
+    }
+    Ok(mission)
 }
 
 /// Keep only the events that match every given filter.
@@ -462,7 +483,7 @@ fn filter_mission(
     let end = parse_time("--end-time", end)?;
     let sensors: Option<Vec<&str>> = sensors.map(|s| s.split(',').map(str::trim).collect());
 
-    mission.events.retain(|event| {
+    mission.retain_events(|event| {
         sensors
             .as_ref()
             .is_none_or(|wanted| event.sensor_type().is_some_and(|s| wanted.contains(&s)))

@@ -1,6 +1,7 @@
 use crate::cli::keyboard::SHORTCUTS;
 use crate::cli::lidar_viz::{LidarVisualization, LidarVizConfig};
 use crate::core::event::{LidarData, MissionEvent, MissionRecord};
+use crate::core::message_source::undecoded_messages;
 use crossbeam_channel::{Receiver, Sender};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent},
@@ -12,7 +13,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Gauge, List, ListItem, Paragraph},
+    widgets::{Block, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap},
     Frame, Terminal,
 };
 use std::io;
@@ -334,12 +335,16 @@ impl ReplayState {
         } else {
             "⏸ Paused"
         };
-        let title = format!(
+        let mut title = format!(
             "{}  {:.2}x  Events: {}",
             status,
             self.playback_speed,
             self.mission.events.len()
         );
+        let undecoded = undecoded_messages(&self.mission.topics);
+        if undecoded > 0 {
+            title.push_str(&format!("  Not decoded: {undecoded}"));
+        }
 
         let header = Paragraph::new(title)
             .style(
@@ -421,6 +426,13 @@ impl ReplayState {
         lines.push(Line::from(format!("Type: {}", event.event_type())));
         lines.push(Line::from(format!("Timestamp: {}", event.timestamp())));
 
+        if let Some(topic) = self.mission.source_topic(self.current_index) {
+            lines.push(Line::from(format!(
+                "Topic: {} [{}]",
+                topic.name, topic.message_type
+            )));
+        }
+
         if let Some(robot) = event.robot_id() {
             lines.push(Line::from(format!("Robot: {}", robot)));
         }
@@ -429,7 +441,12 @@ impl ReplayState {
             lines.push(Line::from(format!("Sensor: {}", sensor)));
         }
 
+        if let Some(summary) = event.summary() {
+            lines.push(Line::from(summary));
+        }
+
         let details = Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
             .block(Block::default().title("Details").borders(Borders::ALL))
             .style(Style::default().fg(Color::Green));
 

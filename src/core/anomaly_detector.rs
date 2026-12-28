@@ -210,7 +210,9 @@ impl AnomalyDetector {
         for event in &self.events {
             let (sensor_type, timestamp) = match event {
                 MissionEvent::LidarScan { timestamp, .. } => ("lidar", *timestamp),
-                MissionEvent::CameraFrame { timestamp, .. } => ("camera", *timestamp),
+                MissionEvent::CameraFrame { timestamp, .. }
+                | MissionEvent::CompressedImage { timestamp, .. } => ("camera", *timestamp),
+                MissionEvent::PointCloud { timestamp, .. } => ("point_cloud", *timestamp),
                 MissionEvent::IMUData { timestamp, .. } => ("imu", *timestamp),
                 MissionEvent::OdometryUpdate { timestamp, .. } => ("odometry", *timestamp),
                 _ => continue,
@@ -439,14 +441,24 @@ impl AnomalyDetector {
     /// Detect costmap anomalies (sudden changes)
     pub fn detect_costmap_anomaly(&self) -> Vec<Failure> {
         let mut failures = Vec::new();
-        let mut prev_obstacle_count = 0;
+        // Only maps of the same area and size can be compared
+        let mut previous = HashMap::new();
 
         for event in &self.events {
             if let MissionEvent::CostmapUpdate {
-                timestamp, data, ..
+                robot_id,
+                timestamp,
+                data,
             } = event
             {
-                let obstacle_count = data.data.iter().filter(|&&x| x > 128).count();
+                // More likely occupied than free; 255 is unknown
+                let obstacle_count = data
+                    .data
+                    .iter()
+                    .filter(|&&x| (51..=100).contains(&x))
+                    .count();
+                let map = (robot_id, &data.frame_id, data.width, data.height);
+                let prev_obstacle_count = previous.insert(map, obstacle_count).unwrap_or(0);
 
                 if prev_obstacle_count > 0 {
                     let change_ratio = (obstacle_count as i32 - prev_obstacle_count as i32).abs()
@@ -479,8 +491,6 @@ impl AnomalyDetector {
                         failures.push(failure);
                     }
                 }
-
-                prev_obstacle_count = obstacle_count;
             }
         }
 

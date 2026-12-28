@@ -32,9 +32,28 @@ dated section when released.
 
 ### Added
 - `?` shows the key list during a replay.
+- Loading a bag reports every message that did not become an event, with its topic, type
+  and the reason: as a warning on stderr or in Python, in `list`, `analyze`, `compare` and
+  their JSON, in gap reports and in the replay header.
+- Events keep their topic, message type and receive time: `Event.get_topic()`,
+  `get_message_type()`, `get_log_time()` and `get_publish_time()`. The publish time is
+  `None` for `.db3` bags, which do not store it. MCAP and Rerun exports name the topic.
+- Velocity commands (`Twist`, `TwistStamped`), transforms, logs, diagnostics, occupancy
+  grids, point clouds, compressed images and camera info are decoded from bags.
+- `Event.get_data()` returns the recorded values, and `Event.get_summary()` one line.
+- Root-cause analysis lists error logs and failing diagnostics from the 2 s before a
+  failure, with their text.
+- Messages without a header stamp follow the clock of the stamped ones, so commands and
+  transforms of a simulated robot line up with its sensor data.
+- `Mission.get_topics()` and `Mission.get_undecoded_message_count()`.
 - `compare` reports the duration, event and failure totals of two bags, with `--json`.
 
 ### Changed
+- ROS 2 messages are decoded by message type, not by words in the topic name. Point
+  clouds and camera info are no longer misread as laser scans and images.
+- `Costmap.data` holds ROS occupancy values: 0 to 100, and 255 for unknown. Unknown cells
+  no longer count as obstacles, and only maps of the same area and size are compared.
+- Clock checks treat each topic as its own sensor.
 - The `phase17.counterfactual` op returns `null` for `alternative_outcome`,
   `outcome_change_magnitude` and `confidence`, because nothing is simulated.
   `affected_events` now includes indirect dependents.
@@ -46,6 +65,10 @@ dated section when released.
 - Logs go to stderr, so `--json` output is valid JSON.
 
 ### Fixed
+- A truncated message, or one with a corrupt array length, no longer crashes loading.
+- `analyze_failure()`, `explain_failure()` and `recommend_actions()` use the event nearest
+  to the given time. They could pick one up to a second too early.
+- Header stamps in the first second of simulated time are honoured.
 - Gravity no longer counts as an IMU spike, so healthy motion is not given a root cause.
 - The clock-drift check reported about 1,000,000 ppm for any steady sensor.
 - Replay playback advances, at the chosen speed. The timeline scrolls, and the lidar pane

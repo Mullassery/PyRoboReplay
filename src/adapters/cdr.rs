@@ -60,11 +60,12 @@ impl<'a> CdrReader<'a> {
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos + n > self.data.len() {
+        // Aligning may already have moved past the end of a truncated message
+        let remaining = self.data.len().saturating_sub(self.pos);
+        if n > remaining {
             return Err(anyhow!(
-                "CDR buffer underrun: need {n} bytes at offset {}, but only {} bytes remain",
-                self.pos,
-                self.data.len() - self.pos
+                "CDR buffer underrun: need {n} bytes at offset {}, but only {remaining} bytes remain",
+                self.pos
             ));
         }
         let slice = &self.data[self.pos..self.pos + n];
@@ -118,9 +119,22 @@ impl<'a> CdrReader<'a> {
     /// elements.
     pub fn read_f32_seq(&mut self) -> Result<Vec<f32>> {
         let count = self.read_u32()? as usize;
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            out.push(self.read_f32()?);
+        // Elements follow the 4-byte count, so they are aligned and contiguous.
+        // Taking the bytes first keeps a corrupt count from reserving memory.
+        let bytes = self.take(count.saturating_mul(4))?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect())
+    }
+
+    /// CDR sequence of `f64`: u32 count, then that many 8-byte-aligned elements.
+    pub fn read_f64_seq(&mut self) -> Result<Vec<f64>> {
+        let mut out = Vec::new();
+        for _ in 0..self.read_u32()? {
+            out.push(self.read_f64()?);
         }
         Ok(out)
     }
@@ -261,6 +275,24 @@ mod tests {
         let mut r = CdrReader::new(&data).unwrap();
         let arr: [f64; 9] = r.read_f64_array().unwrap();
         assert_eq!(arr, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn a_message_cut_inside_padding_is_an_error_not_a_panic() {
+        let mut data = encode_header();
+        data.push(7);
+        let mut r = CdrReader::new(&data).unwrap();
+        r.read_u8().unwrap();
+        assert!(r.read_f64().is_err());
+    }
+
+    #[test]
+    fn a_corrupt_sequence_length_is_an_error() {
+        let mut data = encode_header();
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(CdrReader::new(&data).unwrap().read_f32_seq().is_err());
+        assert!(CdrReader::new(&data).unwrap().read_u8_seq().is_err());
+        assert!(CdrReader::new(&data).unwrap().read_string().is_err());
     }
 
     #[test]

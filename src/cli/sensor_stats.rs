@@ -95,6 +95,14 @@ impl SensorMetadataPanel {
                     let key = format!("Camera ({})", data.sensor_id);
                     sensor_map.entry(key).or_default().push(idx);
                 }
+                MissionEvent::PointCloud { data, .. } => {
+                    let key = format!("Point cloud ({})", data.frame_id);
+                    sensor_map.entry(key).or_default().push(idx);
+                }
+                MissionEvent::CompressedImage { data, .. } => {
+                    let key = format!("Compressed image ({})", data.frame_id);
+                    sensor_map.entry(key).or_default().push(idx);
+                }
                 MissionEvent::IMUData { .. } => {
                     sensor_map.entry("IMU".to_string()).or_default().push(idx);
                 }
@@ -116,7 +124,11 @@ impl SensorMetadataPanel {
 
         // Build stats for each sensor
         for (sensor_key, indices) in sensor_map.iter() {
-            let sensor_type = if sensor_key.contains("Lidar") {
+            let sensor_type = if sensor_key.starts_with("Point cloud") {
+                "PointCloud"
+            } else if sensor_key.starts_with("Compressed image") {
+                "CompressedImage"
+            } else if sensor_key.contains("Lidar") {
                 "LidarScan"
             } else if sensor_key.contains("Camera") {
                 "CameraFrame"
@@ -306,30 +318,7 @@ trait EventTimestamp {
 
 impl EventTimestamp for MissionEvent {
     fn timestamp_str(&self) -> Option<String> {
-        match self {
-            MissionEvent::LidarScan { timestamp, .. }
-            | MissionEvent::CameraFrame { timestamp, .. }
-            | MissionEvent::IMUData { timestamp, .. }
-            | MissionEvent::OdometryUpdate { timestamp, .. }
-            | MissionEvent::CostmapUpdate { timestamp, .. }
-            | MissionEvent::RobotPose { timestamp, .. }
-            | MissionEvent::ObstacleDetected { timestamp, .. }
-            | MissionEvent::NavigationDecision { timestamp, .. }
-            | MissionEvent::CommunicationEvent { timestamp, .. }
-            | MissionEvent::CoordinationEvent { timestamp, .. }
-            | MissionEvent::EnvironmentalChange { timestamp, .. }
-            | MissionEvent::MissionLifecycle { timestamp, .. }
-            | MissionEvent::KernelEvent { timestamp, .. }
-            | MissionEvent::LinuxLogEvent { timestamp, .. }
-            | MissionEvent::HardwareEvent { timestamp, .. }
-            | MissionEvent::ResourceMetric { timestamp, .. }
-            | MissionEvent::DDSMetric { timestamp, .. }
-            | MissionEvent::NetworkEvent { timestamp, .. }
-            | MissionEvent::ConfigurationEvent { timestamp, .. }
-            | MissionEvent::ParameterValidationEvent { timestamp, .. } => {
-                Some(timestamp.to_rfc3339())
-            }
-        }
+        Some(self.timestamp().to_rfc3339())
     }
 }
 

@@ -1,6 +1,7 @@
 /// JSON output format for AI-agent integration
 /// All CLI commands can output structured JSON for programmatic parsing
 use crate::core::event::MissionRecord;
+use crate::core::message_source::TopicSummary;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,9 @@ pub struct MissionAnalysisJson {
     pub total_events: usize,
     pub sensors: Vec<String>,
     pub event_breakdown: Vec<EventTypeCount>,
+    /// Every topic of the bag, also when the events are filtered
+    #[serde(default)]
+    pub topics: Vec<TopicSummary>,
     pub created_at: String,
 }
 
@@ -100,6 +104,7 @@ impl MissionAnalysisJson {
             total_events: mission.events.len(),
             sensors,
             event_breakdown: breakdown,
+            topics: mission.topics.clone(),
             created_at: mission.created_at.to_rfc3339(),
         }
     }

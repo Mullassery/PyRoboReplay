@@ -1,8 +1,10 @@
 pub mod cdr;
 pub mod configuration;
+mod event_clock;
 pub mod linux_log;
 pub mod metrics;
 pub mod ros2;
+mod ros2_messages;
 
 use crate::core::event::MissionRecord;
 use thiserror::Error;

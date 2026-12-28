@@ -30,7 +30,10 @@ pub fn export_mcap(mission: &MissionRecord, path: impl AsRef<Path>) -> Result<()
         "properties": {
             "event_type": {"type": "string"},
             "robot_id": {"type": ["string", "null"]},
-            "sensor_type": {"type": ["string", "null"]}
+            "sensor_type": {"type": ["string", "null"]},
+            "topic": {"type": ["string", "null"]},
+            "message_type": {"type": ["string", "null"]},
+            "summary": {"type": ["string", "null"]}
         }
     });
     let schema_id = writer.add_schema(
@@ -41,7 +44,7 @@ pub fn export_mcap(mission: &MissionRecord, path: impl AsRef<Path>) -> Result<()
 
     let mut channels: HashMap<String, u16> = HashMap::new();
     let metadata = BTreeMap::new();
-    for event in &mission.events {
+    for (index, event) in mission.events.iter().enumerate() {
         let sensor = event.sensor_type().unwrap_or("other");
         let topic = format!("/events/{sensor}");
         let channel_id = if let Some(id) = channels.get(&topic) {
@@ -55,6 +58,9 @@ pub fn export_mcap(mission: &MissionRecord, path: impl AsRef<Path>) -> Result<()
             "event_type": event.event_type(),
             "robot_id": event.robot_id(),
             "sensor_type": event.sensor_type(),
+            "summary": event.summary(),
+            "topic": mission.source_topic(index).map(|t| &t.name),
+            "message_type": mission.source_topic(index).map(|t| &t.message_type),
         });
         let timestamp = to_ns(event.timestamp());
         writer.write_to_known_channel(

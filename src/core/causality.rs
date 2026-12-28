@@ -1,5 +1,6 @@
+use crate::adapters::ros2::DEFAULT_ROBOT_ID;
 use crate::core::event::MissionEvent;
-use chrono::Duration;
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -448,21 +449,27 @@ impl CausalGraphBuilder {
     pub fn build(self) -> CausalGraph {
         let mut graph = CausalGraph::with_window(self.causality_window_ms);
 
+        // Events by time, so that each target looks only at its own window
+        let mut by_time: Vec<(DateTime<Utc>, usize)> = self
+            .events
+            .iter()
+            .enumerate()
+            .map(|(i, event)| (event.timestamp(), i))
+            .collect();
+        by_time.sort();
+
         for (i, target_event) in self.events.iter().enumerate() {
             let target_time = target_event.timestamp();
             let window_start = target_time - Duration::milliseconds(self.causality_window_ms);
 
             // Find potential causes (events within causality window before this event)
-            for (j, source_event) in self.events.iter().enumerate() {
-                if i == j {
-                    continue;
+            let first = by_time.partition_point(|(time, _)| *time < window_start);
+            for &(time, j) in &by_time[first..] {
+                if time >= target_time {
+                    break;
                 }
-
-                let source_time = source_event.timestamp();
-                if source_time >= window_start && source_time < target_time {
-                    if let Some(link) = self._infer_causal_link(j, source_event, i, target_event) {
-                        graph.add_link(link);
-                    }
+                if let Some(link) = self._infer_causal_link(j, &self.events[j], i, target_event) {
+                    graph.add_link(link);
                 }
             }
         }
@@ -481,6 +488,24 @@ impl CausalGraphBuilder {
         let source_time = source_event.timestamp();
         let target_time = target_event.timestamp();
         let time_gap_ms = (target_time - source_time).num_milliseconds();
+
+        // The robot reported an error shortly before
+        if !target_event.is_context() && source_event.reported_error().is_some() {
+            // `/rosout` and `/diagnostics` are shared, so they name no robot
+            let same_robot = [Some(DEFAULT_ROBOT_ID), target_event.robot_id()]
+                .contains(&source_event.robot_id());
+            // Heuristic: 0.9 just before the event, down to 0.5 at the window's edge
+            let age = time_gap_ms as f32 / self.causality_window_ms as f32;
+            return same_robot.then(|| {
+                CausalLink::new(
+                    source_idx,
+                    target_idx,
+                    "reported_error_before".to_string(),
+                    0.9 - 0.4 * age,
+                    time_gap_ms,
+                )
+            });
+        }
 
         match (source_event, target_event) {
             // Obstacle detected → Navigation decision

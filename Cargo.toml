@@ -47,7 +47,7 @@ regex = "1.10"
 lru = "0.18"
 nalgebra = "0.33"
 image = "0.25"
-bytes = "1.5"
+bytes = { version = "1.5", features = ["serde"] }
 hdrhistogram = "7.5"
 num-traits = "0.2"
 tokio-postgres = "0.7.18"

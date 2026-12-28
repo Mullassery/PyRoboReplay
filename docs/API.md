@@ -25,6 +25,9 @@ mission = Mission.from_ros_bag("path/to/mission.db3")
 - `IOError`: If file not found or cannot be read
 - `ValueError`: If file is not a valid ROS 2 bag
 
+**Warns:**
+- `UserWarning`: If some messages could not be decoded. The warning names each topic.
+
 ### Properties & Methods
 
 #### Basic Info
@@ -34,6 +37,60 @@ mission.mission_id()           # → str: Unique mission identifier (UUID)
 mission.name()                 # → str: Mission name (from filename or metadata)
 mission.event_count()          # → int: Total number of events
 mission.duration_seconds()     # → Optional[int]: Mission duration in seconds
+```
+
+#### Topics and Undecoded Messages
+
+These message types become events, whatever the topic name:
+
+| Message type | Event type |
+|---|---|
+| `sensor_msgs/msg/LaserScan` | `lidar_scan` |
+| `sensor_msgs/msg/Image` | `camera_frame` |
+| `sensor_msgs/msg/CompressedImage` | `compressed_image` |
+| `sensor_msgs/msg/CameraInfo` | `camera_info` |
+| `sensor_msgs/msg/PointCloud2` | `point_cloud` |
+| `sensor_msgs/msg/Imu` | `imu_data` |
+| `nav_msgs/msg/Odometry` | `odometry_update` |
+| `nav_msgs/msg/OccupancyGrid` | `costmap_update` |
+| `geometry_msgs/msg/PoseWithCovarianceStamped` | `robot_pose` |
+| `geometry_msgs/msg/Twist`, `TwistStamped` | `velocity` |
+| `tf2_msgs/msg/TFMessage` | `transforms` |
+| `rcl_interfaces/msg/Log` | `ros_log` |
+| `diagnostic_msgs/msg/DiagnosticArray` | `diagnostics` |
+
+Every other message is counted here.
+
+```python
+mission.get_undecoded_message_count()   # → int
+for topic in mission.get_topics():      # every topic in the bag
+    topic.get_name()                    # → str: "/arm/state"
+    topic.get_message_type()            # → str: "my_robot_msgs/msg/ArmState"
+    topic.get_message_count()           # → int: recorded messages
+    topic.get_decoded_count()           # → int: messages that became events
+    topic.get_undecoded_count()         # → int
+    topic.get_undecoded_reason()        # → Optional[str]
+```
+
+Each event names its source:
+
+```python
+event.get_topic()          # → Optional[str]: "/scan"
+event.get_message_type()   # → Optional[str]: "sensor_msgs/msg/LaserScan"
+event.get_log_time()       # → Optional[str]: when the recorder received it
+event.get_publish_time()   # → Optional[str]: None for .db3 bags, which do not store it
+```
+
+These are `None` for missions that did not come from a bag.
+
+An event's timestamp is its header stamp. `Twist`, `TFMessage`, `Log` and `OccupancyGrid`
+events use the receive time instead. When header stamps and receive times differ by more
+than 10 s, as in many simulated bags, that receive time is moved onto the header clock;
+`get_log_time()` stays as recorded.
+
+```python
+event.get_data()      # → dict: the recorded values
+event.get_summary()   # → Optional[str]: "ERROR from controller_server: Failed to make progress"
 ```
 
 #### Sensor Discovery
@@ -64,7 +121,8 @@ odom_updates = mission.get_sensor_frames("odometry")
 
 **Sensor Types:**
 - `"lidar"` - LidarScan events (laser scanner)
-- `"camera"` - CameraFrame events (image data)
+- `"camera"` - CameraFrame and CompressedImage events (image data)
+- `"point_cloud"` - PointCloud events
 - `"imu"` - IMUData events (accelerometer, gyroscope, magnetometer)
 - `"odometry"` - Odometry events (pose, velocity)
 - `"costmap"` - Costmap events (occupancy grid)
